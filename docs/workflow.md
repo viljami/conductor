@@ -42,7 +42,7 @@ The reviewer also does what the red team used to: it attacks the PR (durability,
 
 **Rounds.** A PR is a sequence of rounds. Round 1 implements the task. When the reviewer asks for changes, each request goes to one owner: a missing or wrong test to the test writer (then the builder makes it pass), a code-only change straight to the builder. After **two** change rounds the conductor stops and asks the human: "can not finish".
 
-**Red check, before the builder.** Right after the test writer's first round, the conductor builds the image at the test writer's last commit (the new tests plus the code from before the task) and runs every test, e2e included, with `--no-fail-fast` (`.github/scripts/red_gate.py`). Every new test function must fail, except the tests of acceptance criteria the task marks `already_holds = true`: those pin behavior that exists already, so they must pass. A test belongs to a criterion by name (`ac17_` at the start or after `_`). Tests that do not compile count as red, but are not verified per test. If the check fails, the test writer gets the result table and one retry; if it still fails, the item goes to you (`test-suspect`). A test writer that finds a criterion's behavior already exists, while the task does not mark it `already_holds`, stops with `spec-ambiguous`: only the spec may exempt a test. The result table is posted on the PR. In later rounds the check runs too but only reports, because the reviewer may ask for gap tests that pass by design; the reviewer checks that bug tests failed. Tasks without a builder (`kind = "tests"`) have no red check; their tests only have to be green.
+**Red check, before the builder.** Right after the test writer's first round, the conductor builds the image at the test writer's last commit (the new tests plus the code from before the task) and runs every test, e2e included, with `--no-fail-fast` (`conductor` red check, configured in `conductor.toml`). Every new test function must fail, except the tests of acceptance criteria the task marks `already_holds = true`: those pin behavior that exists already, so they must pass. A test belongs to a criterion by name (`ac17_` at the start or after `_`). Tests that do not compile count as red, but are not verified per test. If the check fails, the test writer gets the result table and one retry; if it still fails, the item goes to you (`test-suspect`). A test writer that finds a criterion's behavior already exists, while the task does not mark it `already_holds`, stops with `spec-ambiguous`: only the spec may exempt a test. The result table is posted on the PR. In later rounds the check runs too but only reports, because the reviewer may ask for gap tests that pass by design; the reviewer checks that bug tests failed. Tasks without a builder (`kind = "tests"`) have no red check; their tests only have to be green.
 
 Test conventions (rstest, insta snapshots, where an expected snapshot may come from) are in the project skill `.claude/skills/rust-testing/SKILL.md`. The test writer and the reviewer load it.
 
@@ -73,7 +73,7 @@ Every piece of work is a GitHub issue. Its **state** is its label; its **spec** 
 
 **Only the conductor changes labels, closes issues and merges.** The hook blocks agents from doing any of it.
 
-**A merged PR marks its issues done**, whoever merged it. After every merge into `main`, the `Issues on merge` workflow (`.github/workflows/issues-on-merge.yml`, running `conductor.py merged <PR>`) takes each issue the PR body closes (`Closes #N`, `Fixes #N`, `Resolves #N`), closes it, removes its `state:*` label, and closes its epic when that was the last open subtask. So a PR you merge by hand, such as a `high-risk` one or one over the size tripwire, ends the same way as one the conductor merged. Write `Closes #N` in your own PRs to get this.
+**A merged PR marks its issues done**, whoever merged it. After every merge into `main`, the `Issues on merge` workflow (`.github/workflows/issues-on-merge.yml`, running `conductor merged <PR>`) takes each issue the PR body closes (`Closes #N`, `Fixes #N`, `Resolves #N`), closes it, removes its `state:*` label, and closes its epic when that was the last open subtask. So a PR you merge by hand, such as a `high-risk` one or one over the size tripwire, ends the same way as one the conductor merged. Write `Closes #N` in your own PRs to get this.
 
 Issues fit parallel work: each task runs on its own branch (`task/<id>`) in its own worktree, the claim is a label, and new spec files never collide because they are named after their issue number. Today the conductor runs one item at a time; running several conductors in parallel needs only an atomic claim (an assignee check), not a new design.
 
@@ -87,7 +87,7 @@ Any role that notices something outside its task (a bug elsewhere, a refactor, a
 
 ## The conductor
 
-`.github/scripts/conductor.py` (human-owned) runs the cycle until the queue is empty, the budget is spent, or every remaining item needs you:
+`conductor` (installed at a pinned version; see the README) runs the cycle until the queue is empty, the budget is spent, or every remaining item needs you:
 
 1. **Triage first.** If the inbox has issues, the product owner triages them all in one run (headless: it never waits for you). Its specs go to `main` in a small planning PR, which the conductor merges when CI is green. Triage runs before any build, so a small `p0` bug jumps the queue.
 2. **Split next.** Before any build, the lead dev splits the highest-priority `needs-split` task, one per cycle, until none is left: whatever triage marked `needs-split`, and whatever an agent stopped as `too-big`. The lead dev opens one issue per subtask and writes their specs; the conductor marks them ready (with the parent's priority) and the parent `state:epic`. A task the lead dev finds small enough goes straight to ready.
@@ -98,10 +98,9 @@ Any role that notices something outside its task (a bug elsewhere, a refactor, a
 Stops by agents are routed, not dropped: `too-big` → lead dev; `spec-ambiguous` → back to triage once, then you; `test-suspect`, `env-or-infra`, `budget-exhausted` → you. One stuck item never stops the queue: the conductor moves on to the next one. An item interrupted by a usage limit stays `state:in-progress`; the next run resumes its PR at the review step.
 
 ```bash
-make conductor-status                      # the queue and the next action; changes nothing
-make conductor                             # run (defaults: 5 items, 50 USD)
-python3 .github/scripts/conductor.py run --max-items 10 --max-usd 80
-make conductor-test                        # unit tests of the conductor and the hook
+conductor status                           # the queue and the next action; changes nothing
+conductor run                              # run (defaults: 5 items, 50 USD)
+conductor run --max-items 10 --max-usd 80
 ```
 
 **Following a run.** The conductor prints timestamped progress on stderr as it works, and the final digest on stdout:
@@ -141,7 +140,7 @@ Do not `kill -9` the conductor: its agents keep running unattended. Use plain `k
 
 **Where to run it.** Headless agents cannot answer permission prompts, so they run with shell access; the role hook still blocks edits outside the role and the dangerous commands listed below. Run the conductor in a container, VM or devcontainer with a GitHub token for this repository only, not on a machine with other credentials. It needs `git`, `gh` (authenticated), `claude`, Rust, Docker and Python 3.11+, and preferably `lean-ctx` (`cargo install lean-ctx`).
 
-**Token use.** Most of an agent's tokens are what its shell commands print: cargo builds and tests, clippy, CI logs, docker. With lean-ctx installed, every agent's Bash call goes through `.github/scripts/lean-ctx-hook.sh`, which hands it to `lean-ctx hook rewrite`: the command runs as `lean-ctx -c '<command>'`, with the same exit code, and the agent sees compressed output. lean-ctx does not rewrite a command that a deny or ask rule matches, and the role hook still checks the original command. The hook does nothing outside the conductor, so role sessions you start yourself are unchanged; run `lean-ctx init --agent claude` if you want it there too. `lean-ctx gain` shows what it saved.
+**Token use.** Most of an agent's tokens are what its shell commands print: cargo builds and tests, clippy, CI logs, docker. With lean-ctx installed, every agent's Bash call goes through ``conductor lean-ctx-hook``, which hands it to `lean-ctx hook rewrite`: the command runs as `lean-ctx -c '<command>'`, with the same exit code, and the agent sees compressed output. lean-ctx does not rewrite a command that a deny or ask rule matches, and the role hook still checks the original command. The hook does nothing outside the conductor, so role sessions you start yourself are unchanged; run `lean-ctx init --agent claude` if you want it there too. `lean-ctx gain` shows what it saved.
 
 ### Conductor protocol
 
@@ -192,24 +191,24 @@ Any role can stop with `status: blocked` and one of these reasons:
 
 | Layer | What it stops | Where |
 |---|---|---|
-| Per-agent `PreToolUse` hook | Edits outside the role's paths; commits without an `Agent-Role` trailer; force pushes, merges, label and issue-state changes, labeled issues, GitHub API writes, `git config`, `--no-verify` | `.claude/agents/*.md` → `.github/scripts/roles.py hook` |
-| CI `roles` job | The same path rules for every commit in the PR, using the policy from the **base** branch, so a PR cannot loosen its own rules | `.github/scripts/roles.py ci` |
+| Per-agent `PreToolUse` hook | Edits outside the role's paths; commits without an `Agent-Role` trailer; force pushes, merges, label and issue-state changes, labeled issues, GitHub API writes, `git config`, `--no-verify` | `.claude/agents/*.md` → `conductor hook <role>` |
+| CI `roles` job | The same path rules for every commit in the PR, using the policy from the **base** branch, so a PR cannot loosen its own rules | `conductor roles-ci` |
 | Hook + CI `roles`: `secret_paths` | Any role creating secret-looking files: `.env*`, keys, certificates, cloud credentials | `.github/roles.json` |
 | CI `secrets` (gitleaks) | Secrets inside any file, in every pushed commit. Manual runs scan the full history | `ci.yml` |
 | GitHub push protection | Known secret formats rejected at `git push`, before they reach GitHub | GitHub settings (below) |
 | `.gitignore` | Accidental `git add` of local secret files | `.gitignore` |
-| CI `roles`: `Cargo.toml` sections | Test writer changes only `[dev-dependencies]`; builder changes everything except `[dev-dependencies]`. Compared table by table on every commit | `.github/roles.json`, `roles.py` |
-| Hook + CI `roles`: helper crates | Both roles may add crates under `crates/` (the workspace members are a glob). `crates/edgewit-testkit-*` are test paths: test writer only, manifest included. No crate outside the test paths may list a test crate under `[dependencies]` or `[build-dependencies]` | `.github/roles.json`, `roles.py` |
-| Hook + CI: snapshots | `*.snap` and `snapshots/` are test paths (test writer only). Only the test writer may record or accept snapshots. CI runs `INSTA_UPDATE=no` and fails on committed pending snapshots | `roles.json`, `roles.py`, `lint.sh` |
-| Hook: command auto-approval | Per-role `auto_allow_commands` (builder: docker, nc) run without a prompt. Each part of a compound command must match; anything else gets the normal prompt. Dangerous docker and nc flags are blocked for every role | `roles.json`, `roles.py` |
-| Conductor red check | Round 1: any **new test** that passes against the code from before the task, or a test of an `already_holds` criterion that fails (e2e included, against an image built at that commit; `--no-fail-fast`) | `conductor.py`, `red_gate.py` |
+| CI `roles`: `Cargo.toml` sections | Test writer changes only `[dev-dependencies]`; builder changes everything except `[dev-dependencies]`. Compared table by table on every commit | `.github/roles.json`, `conductor` |
+| Hook + CI `roles`: helper crates | Both roles may add crates under `crates/` (the workspace members are a glob). `crates/edgewit-testkit-*` are test paths: test writer only, manifest included. No crate outside the test paths may list a test crate under `[dependencies]` or `[build-dependencies]` | `.github/roles.json`, `conductor` |
+| Hook + CI: snapshots | `*.snap` and `snapshots/` are test paths (test writer only). Only the test writer may record or accept snapshots. CI runs `INSTA_UPDATE=no` and fails on committed pending snapshots | `roles.json`, `conductor`, `lint.sh` |
+| Hook: command auto-approval | Per-role `auto_allow_commands` (builder: docker, nc) run without a prompt. Each part of a compound command must match; anything else gets the normal prompt. Dangerous docker and nc flags are blocked for every role | `roles.json`, `conductor` |
+| Conductor red check | Round 1: any **new test** that passes against the code from before the task, or a test of an `already_holds` criterion that fails (e2e included, against an image built at that commit; `--no-fail-fast`) | `conductor` red check |
 | CI `oracle` | Compat tests that do not describe real OpenSearch | `ci.yml` |
 | CI `changes` (path filter) | Wasted builds. Rust, lint, deny, oracle and image jobs run only when Rust, build or CI files change. Docs-only changes run only `secrets` and `roles`. When unsure, everything runs: CI files, manual runs and tags | `ci.yml` |
 | CI `deny` | Shipped code: jemalloc, licenses, advisories. All code including tests: crates.io sources only. Dev-dependency advisories do not block, because tests are never released | `deny.toml`, `check-sources.sh` |
 | CI `lint` | Clippy pedantic, fmt, 500-line limit, lint suppressions (flags passed explicitly, so `Cargo.toml` cannot weaken them) | `.github/scripts/lint.sh` |
 | CI `image` size gate | More than 10 % growth without a maintainer's `size-increase-approved` label. The script checks that the label was applied by an admin or maintainer | `.github/scripts/size-gate.sh` |
 | CODEOWNERS + branch protection | Merging without a human, for every PR that touches a human-owned path | `.github/CODEOWNERS`, GitHub settings (below) |
-| Conductor merge rules | Auto-merging `high-risk` PRs, PRs over the size tripwire, or PRs without a reviewer `merge` verdict and green `ci-ok` | `.github/scripts/conductor.py` |
+| Conductor merge rules | Auto-merging `high-risk` PRs, PRs over the size tripwire, or PRs without a reviewer `merge` verdict and green `ci-ok` | `conductor` (engine) |
 
 
 ### Known gaps (to close as the factory matures)
@@ -235,7 +234,7 @@ Apply these to `main`, under Settings → Rules → Rulesets:
 - Require a pull request before merging, with **0 required approvals** and **review from Code Owners**. With `.github/CODEOWNERS`, a PR that only touches agent-built paths (`crates/`, `tasks/`, `Cargo.toml`, `Cargo.lock`, `docs/architecture.md`, `docs/adr/`) merges without you; any PR touching another path needs your approval. Dismiss stale approvals when new commits are pushed.
 - Require **one** status check: `ci-ok`. It fails if any gate failed or was cancelled, and treats gates the path filter skipped as passed. Requiring the individual jobs does not work with path filtering: a skipped matrix job reports a different check name, so the requirement would wait forever.
 - Block force pushes and deletions. Require linear history (squash merge).
-- Labels and issues: run `python3 .github/scripts/conductor.py setup` once. It creates the state and priority labels and the "Conductor digest" issue, opens an issue for every existing task, and opens a PR that links each spec to its issue. Pass `--done T-002 ...` for tasks that are already merged. Also create the label `size-increase-approved`.
+- Labels and issues: run `conductor setup` once. It creates the state and priority labels and the "Conductor digest" issue, opens an issue for every existing task, and opens a PR that links each spec to its issue. Pass `--done T-002 ...` for tasks that are already merged. Also create the label `size-increase-approved`.
 - Settings → Advanced Security: turn on **Secret scanning** and **Push protection**.
 - `ci-ok` covers `secrets` too, so docs-only PRs merge after the secret scan and role check, without a build.
 - **If a secret is ever committed:** rotate it first. A pushed secret is compromised even after the history is rewritten. Only then remove it from history.

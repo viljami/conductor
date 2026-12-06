@@ -1,0 +1,33 @@
+# Edgewit's settings: every value the in-repo conductor had hard-coded.
+# Human-owned: list this file in `protected` in the role policy, since it decides where that policy lives.
+
+[project]
+human = "viljami"
+tasks_dir = "tasks"
+workflow_doc = "docs/workflow.md"
+policy = ".github/roles.json"
+# home = "../edgewit-conductor"   # the default: ../<repo>-conductor
+
+[budget]
+max_items = 5
+max_usd = 50
+max_change_rounds = 2
+max_diff_lines = 300
+red_retries = 1
+
+[size]
+# Lines that do not count towards the auto-merge size tripwire.
+not_counted = ["*/tests/*", "*/tests.rs", "crates/edgewit-e2e/*", "crates/edgewit-testkit-*", "*.snap",
+               "*/snapshots/*", "tasks/*", "docs/*", "Cargo.lock"]
+
+[version]
+file = "Cargo.toml"
+key = "workspace.package.version"
+hint = "Bump the workspace version in the root Cargo.toml (\"Version bump\" in builder.md)."
+
+[red_check]
+runner = "cargo"
+cleanup = ["docker rm -f edgewit-red"]
+setup = ["docker build -t edgewit:red .", "docker run -d --name edgewit-red -p 9200:9200 edgewit:red"]
+command = "cargo test --workspace --locked --no-fail-fast"
+env = { EDGEWIT_URL = "http://localhost:9200", EDGEWIT_IMAGE = "edgewit:red" }

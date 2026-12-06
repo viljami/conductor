@@ -1,19 +1,22 @@
-"""Tests for the GitHub-related command rules of the role hook (.github/scripts/roles.py hook)."""
+"""Tests for the GitHub-related command rules of the role hook (`conductor hook`)."""
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
-ROLES = Path(__file__).resolve().parents[1] / "roles.py"
+ROOT = Path(__file__).resolve().parents[1]
+ENV = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "ROLES_POLICY": str(ROOT / "examples" / "edgewit" / "roles.json")}
 
 
 def hook(role: str, command: str) -> int:
     call = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-    return subprocess.run([sys.executable, str(ROLES), "hook", role], input=call, capture_output=True, text=True).returncode
+    return subprocess.run([sys.executable, "-m", "conductor", "hook", role], input=call, capture_output=True, text=True,
+                          env=ENV).returncode
 
 
 class GitHubCommandTests(unittest.TestCase):

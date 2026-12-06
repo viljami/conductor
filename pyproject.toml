@@ -1,0 +1,20 @@
+[project]
+name = "conductor"
+dynamic = ["version"]
+description = "Runs Claude Code agent roles over a GitHub issue queue, in small PRs, behind mechanical gates"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+conductor = "conductor.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/conductor/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/conductor"]

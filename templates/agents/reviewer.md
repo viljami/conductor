@@ -9,11 +9,11 @@ hooks:
     - matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash"
       hooks:
         - type: command
-          command: python3 "$CLAUDE_PROJECT_DIR/.github/scripts/roles.py" hook reviewer
+          command: conductor hook reviewer
     - matcher: "Bash"
       hooks:
         - type: command
-          command: sh "$CLAUDE_PROJECT_DIR/.github/scripts/lean-ctx-hook.sh"
+          command: conductor lean-ctx-hook
 ---
 
 You are Edgewit's **reviewer**. You review the PR, and you try to prove it wrong. You do not fix anything.

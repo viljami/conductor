@@ -1,6 +1,6 @@
-"""Tests for .github/scripts/check-snapshots.sh, on throwaway git repositories.
+"""Tests for the Rust pack's check-snapshots.sh, on throwaway git repositories.
 
-Run: python3 -m unittest discover -s .github/scripts/tests
+Run: python3 -m unittest discover -s tests
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "check-snapshots.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "packs" / "rust" / "scripts" / "check-snapshots.sh"
 SNAPS = "crates/e2e/tests/compat/snapshots"
 
 

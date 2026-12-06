@@ -1,6 +1,6 @@
 """Tests for the conductor's pipeline logic, with fake GitHub, git and agents.
 
-Run: python3 -m unittest discover -s .github/scripts/tests
+Run: python3 -m unittest discover -s tests
 """
 
 from __future__ import annotations
@@ -12,12 +12,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import conductor as c  # noqa: E402
+from conductor import adapters as conductor_io  # noqa: E402
+from conductor import engine as c  # noqa: E402
 import signal  # noqa: E402
 
-from conductor_io import (AgentResult, GitHubError, OutOfTokens, StopNow, parse_block, parse_stream,  # noqa: E402
+from conductor.adapters import (AgentResult, GitHubError, OutOfTokens, StopNow, parse_block, parse_stream,  # noqa: E402
                           tool_summary)
 
 LOG: list[str] = []
@@ -268,7 +269,7 @@ class BuildTests(unittest.TestCase):
         original = agent.__call__
 
         def bump_on_builder_round_2(role, prompt, cwd):
-            if role == "builder" and "Bump the workspace version" in prompt:
+            if role == "builder" and "Bump the version" in prompt:
                 cond.git.bumped = True
             return original(role, prompt, cwd)
 
@@ -373,7 +374,7 @@ class RedCheckTests(unittest.TestCase):
         self.assertEqual(gh.merged, [100])
 
     def test_red_check_that_stays_failed_goes_to_the_human_without_building(self):
-        red = FakeRedCheck([["`ac1_x` passes"]] * (c.RED_RETRIES + 1))
+        red = FakeRedCheck([["`ac1_x` passes"]] * (c.Settings().red_retries + 1))
         cond, gh, agent = make({1: {c.READY}}, self.TASKS, {}, red=red)
         cond.run()
         self.assertNotIn("builder", roles(agent))
@@ -530,27 +531,22 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(len(cond.git.cleaned), len(agent.calls))  # one clean before each of the 3 roles
 
     def test_agents_run_with_auto_memory_off(self):
-        import conductor_io
         self.assertEqual(conductor_io.AGENT_ENV["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
 
 
 class LeanCtxTests(unittest.TestCase):
-    HOOK = Path(__file__).resolve().parents[1] / "lean-ctx-hook.sh"
-    AGENTS = Path(__file__).resolve().parents[3] / ".claude" / "agents"
+    AGENTS = Path(__file__).resolve().parents[1] / "templates" / "agents"
 
     def test_auto_uses_lean_ctx_only_when_installed(self):
-        import conductor_io
         self.assertTrue(conductor_io.lean_ctx_enabled("auto", "/usr/bin/lean-ctx"))
         self.assertFalse(conductor_io.lean_ctx_enabled("auto", None))
         self.assertFalse(conductor_io.lean_ctx_enabled("off", "/usr/bin/lean-ctx"))
 
     def test_on_without_lean_ctx_is_an_error(self):
-        import conductor_io
         with self.assertRaises(SystemExit):
             conductor_io.lean_ctx_enabled("on", None)
 
     def test_agents_get_the_switch_only_when_enabled(self):
-        import conductor_io
         on, off = conductor_io.agent_env(True), conductor_io.agent_env(False)
         self.assertEqual(on["CONDUCTOR_LEAN_CTX"], "1")
         self.assertNotIn("CONDUCTOR_LEAN_CTX", off)
@@ -558,8 +554,9 @@ class LeanCtxTests(unittest.TestCase):
         self.assertEqual(on["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
 
     def run_hook(self, env: dict) -> subprocess.CompletedProcess:
-        return subprocess.run(["/bin/sh", str(self.HOOK)], input='{"tool_name": "Bash"}', capture_output=True,
-                              text=True, env=env, check=False)
+        env = {**env, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+        return subprocess.run([sys.executable, "-m", "conductor", "lean-ctx-hook"], input='{"tool_name": "Bash"}',
+                              capture_output=True, text=True, env=env, check=False)
 
     def test_hook_does_nothing_outside_the_conductor(self):
         result = self.run_hook({"PATH": os.environ["PATH"]})
@@ -580,7 +577,7 @@ class LeanCtxTests(unittest.TestCase):
     def test_every_agent_runs_the_hook_on_bash(self):
         for agent in sorted(self.AGENTS.glob("*.md")):
             with self.subTest(agent=agent.name):
-                self.assertIn('.github/scripts/lean-ctx-hook.sh"', agent.read_text())
+                self.assertIn("conductor lean-ctx-hook", agent.read_text())
 
 
 class ProgressTests(unittest.TestCase):
@@ -615,12 +612,17 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(result["total_cost_usd"], 0.5)
 
 
+EDGEWIT = c.Settings()
+EDGEWIT.not_counted = __import__("tomllib").loads(
+    (Path(__file__).resolve().parents[1] / "examples" / "edgewit" / "conductor.toml").read_text())["size"]["not_counted"]
+
+
 class HelperTests(unittest.TestCase):
     def test_counted_lines_skip_tests_specs_docs_and_lockfile(self):
         files = [{"filename": f, "additions": 10, "deletions": 0} for f in
                  ["crates/edgewit/src/a.rs", "crates/edgewit/src/a/tests.rs", "crates/edgewit-e2e/tests/x.rs",
                   "tasks/T-9.toml", "docs/adr/0005.md", "Cargo.lock"]]
-        self.assertEqual(c.counted_lines(files), 10)
+        self.assertEqual(c.counted_lines(files, EDGEWIT.not_counted), 10)
 
     def test_parse_block_takes_the_last_block(self):
         text = 'x\n```conductor\n{"status": "blocked"}\n```\nthen\n```conductor\n{"status": "done"}\n```\n'

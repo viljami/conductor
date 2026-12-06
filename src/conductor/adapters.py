@@ -1,7 +1,6 @@
 """Side effects for the conductor: GitHub (REST through `gh api`), git worktrees and the Claude CLI.
 
-Everything here is thin on purpose. The pipeline logic is in conductor.py and is tested with fakes.
-Human-owned (lives under .github/).
+Everything here is thin on purpose. The pipeline logic is in engine.py and is tested with fakes.
 """
 
 from __future__ import annotations
@@ -25,14 +24,14 @@ CI_POLL_SECONDS = int(os.environ.get("CONDUCTOR_CI_POLL_SECONDS", "30"))
 CI_TIMEOUT_SECONDS = int(os.environ.get("CONDUCTOR_CI_TIMEOUT_SECONDS", str(90 * 60)))
 AGENT_TIMEOUT_SECONDS = int(os.environ.get("CONDUCTOR_AGENT_TIMEOUT_SECONDS", str(60 * 60)))
 # Headless agents cannot answer permission prompts. These flags let them edit files and run shell
-# commands; the role hook (.github/scripts/roles.py) still blocks everything outside the role.
+# commands; the role hook (`conductor hook <role>`) still blocks everything outside the role.
 # Run the conductor in a container or VM, not on a machine with secrets you care about.
 DEFAULT_CLAUDE_FLAGS = "--permission-mode acceptEdits --allowedTools=Bash,WebFetch,WebSearch,Skill,Agent"
 # Roles share artifacts, never context. Claude Code's auto memory keeps notes per working folder, and
 # every role and round of a task runs in the same worktree folder, so it must be off for agents.
 AGENT_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 # lean-ctx compresses what agents' shell commands print (cargo, clippy, git, gh, docker), the bulk of
-# their tokens. The agents' Bash hook (.github/scripts/lean-ctx-hook.sh) hands each command to
+# their tokens. The agents' Bash hook (conductor/hooks/lean-ctx-hook.sh) hands each command to
 # `lean-ctx hook rewrite` only when this switch is set, so interactive role sessions are unchanged.
 # The role hook still checks the original command; lean-ctx keeps exit codes.
 LEAN_CTX_ENV = {"CONDUCTOR_LEAN_CTX": "1", "LEAN_CTX_NO_UPDATE_CHECK": "1"}
@@ -40,7 +39,7 @@ USAGE_LIMIT = re.compile(r"usage limit|rate limit|credit balance|quota|overloade
 BLOCK = re.compile(r"```conductor\s*\n(.*?)```", re.DOTALL)
 
 
-LOG_FILE: Path | None = None  # set by conductor.py; every progress line is also appended here
+LOG_FILE: Path | None = None  # set by the CLI; every progress line is also appended here
 CI_PROGRESS_SECONDS = 5 * 60
 
 
@@ -233,6 +232,9 @@ class GitHub:
 class Git:
     root: Path
     worktrees: Path
+    tasks_dir: str = "tasks"
+    version_file: str = ""  # empty: the project has no version to bump
+    version_key: str = "version"  # dotted path inside version_file (TOML or JSON)
 
     def __call__(self, *args: str, cwd: Path | None = None) -> str:
         return run(["git", *args], cwd=cwd or self.root)
@@ -243,7 +245,7 @@ class Git:
     def tasks(self) -> dict[str, dict]:
         """Every task spec on origin/main, by id."""
         out: dict[str, dict] = {}
-        for path in self("ls-tree", "--name-only", "origin/main", "tasks/").split():
+        for path in self("ls-tree", "--name-only", "origin/main", f"{self.tasks_dir}/").split():
             name = Path(path).name
             if name.startswith("T-") and name.endswith(".toml"):
                 spec = tomllib.loads(self("show", f"origin/main:{path}"))
@@ -276,12 +278,18 @@ class Git:
     def head(self, path: Path) -> str:
         return self("rev-parse", "HEAD", cwd=path).strip()
 
-    def version(self, toml_text: str) -> str:
-        return tomllib.loads(toml_text).get("workspace", {}).get("package", {}).get("version", "")
+    def version(self, text: str) -> str:
+        data = json.loads(text) if self.version_file.endswith(".json") else tomllib.loads(text)
+        for key in self.version_key.split("."):
+            data = data.get(key, {}) if isinstance(data, dict) else {}
+        return data if isinstance(data, str) else ""
 
     def version_bumped(self, path: Path) -> bool:
-        """True if the worktree's workspace version differs from origin/main's."""
-        return self.version((path / "Cargo.toml").read_text()) != self.version(self("show", "origin/main:Cargo.toml"))
+        """True if the worktree's version differs from origin/main's (always true without a version file)."""
+        if not self.version_file:
+            return True
+        return (self.version((path / self.version_file).read_text())
+                != self.version(self("show", f"origin/main:{self.version_file}")))
 
     def push(self, path: Path, branch: str) -> None:
         # The lease overwrites only what the last fetch saw, such as a branch pushed by an interrupted
