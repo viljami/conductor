@@ -27,7 +27,7 @@ Headless agents get shell access. Run the conductor in a container, VM or devcon
 ## Install
 
 ```bash
-uv tool install "git+https://github.com/viljami/conductor@v0.1.0"     # or: pipx install ...
+uv tool install "git+https://github.com/viljami/conductor@v0.2.0"     # or: pipx install ...
 conductor version
 ```
 
@@ -62,8 +62,8 @@ Then do these by hand:
    ```yaml
    roles:
      if: github.event_name == 'pull_request'
-     uses: viljami/conductor/.github/workflows/roles.yml@v0.1.0
-     with: { conductor-ref: v0.1.0 }
+     uses: viljami/conductor/.github/workflows/roles.yml@v0.2.0
+     with: { conductor-ref: v0.2.0 }
      secrets: inherit
    ```
 
@@ -191,5 +191,5 @@ pip install -e . && conductor version
 1. ✅ Package and `conductor.toml`.
 2. ✅ Rust pack, generic prompts, `init` / `sync`, reusable workflows (v0.1.0).
 3. Move Edgewit onto v0.1.0, run 3 to 5 items in shadow, then remove its in-repo copy.
-4. ✅ A TypeScript pack for frontend and backend, PlayCanvas included (vitest runner, `package.json` rules). Next: try it on the next project.
+4. ✅ A TypeScript pack for frontend and backend, PlayCanvas included (vitest runner, `package.json` rules) (v0.2.0). Next: try it on the next project.
 5. A Python pack, so the conductor builds itself from a pinned release.
