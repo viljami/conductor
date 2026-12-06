@@ -2,8 +2,8 @@
 #
 #   roles:
 #     if: github.event_name == 'pull_request'
-#     uses: viljami/conductor/.github/workflows/roles.yml@v0.1.0
-#     with: { conductor-ref: v0.1.0 }
+#     uses: viljami/conductor/.github/workflows/roles.yml@v0.2.0
+#     with: { conductor-ref: v0.2.0 }
 #     secrets: inherit
 #
 # It checks the PR against the role policy of the BASE branch, so a PR cannot loosen its own rules.
