@@ -1,5 +1,7 @@
 # Edgewit agent workflow ("the factory") — v0.3
 
+> Reference: Edgewit's full workflow and design notes, as they were when the conductor was extracted (enforcement layers, known gaps, GitHub settings). A new project gets the shorter, generic version from `conductor init` (`src/conductor/templates/workflow.md`).
+
 Roles build on the [superpowers](https://github.com/obra/superpowers) skills, which are enabled for this project in `.claude/settings.json`. Superpowers supplies the *process*: brainstorm, plan, TDD, review, verify. This repo adds three things on top:
 
 - **Role boundaries:** who may edit what. Enforced by a hook and by CI.

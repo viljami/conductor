@@ -1,7 +1,8 @@
 {
-  "_comment": "Single source of truth for agent path permissions. Read by `conductor hook <role>` (Claude Code PreToolUse hook) and `conductor roles-ci` (CI). Patterns use fnmatch: '*' also matches '/'. '@tests' expands to test_paths; 'crates/edgewit-testkit-*' are test-only helper crates the test writer owns, and no crate may list a test path under [dependencies]. Human-owned. 'secret_paths' are blocked for every role. 'dev_dependencies_only': the role may change only [dev-dependencies] tables in these Cargo.toml files. 'no_dev_dependencies': the role may change these Cargo.toml files except their [dev-dependencies] tables. Both are checked by CI per commit. 'auto_allow_commands': shell commands the hook approves without a permission prompt for that role (each segment of a compound command must start with one; anything else falls back to the normal prompt). 'may_record_snapshots': the role may run insta in accept/update mode.",
+  "_comment": "Single source of truth for agent path permissions. Read by `conductor hook <role>` (Claude Code PreToolUse hook) and `conductor roles-ci` (CI). Patterns use fnmatch: '*' also matches '/'. '@tests' expands to test_paths; 'crates/edgewit-testkit-*' are test-only helper crates the test writer owns, and no crate may list a test path under [dependencies]. Human-owned. 'secret_paths' are blocked for every role. 'dev_dependencies_only': the role may change only [dev-dependencies] tables in these Cargo.toml files. 'no_dev_dependencies': the role may change these Cargo.toml files except their [dev-dependencies] tables. Both are checked by CI per commit. 'auto_allow_commands': shell commands the hook approves without a permission prompt for that role (each segment of a compound command must start with one; anything else falls back to the normal prompt). 'may_record_snapshots': the role may run insta in accept/update mode. 'declaration_lines': the only lines a 'declarations_only' role may add or remove. 'snapshot_write_patterns': shell commands (regex) that record or accept snapshots.",
   "protected": [
     "conductor.toml",
+    ".conductor/*",
     ".github/*",
     ".claude/*",
     "CLAUDE.md",
@@ -107,5 +108,14 @@
     "reviewer": {
       "allow": []
     }
-  }
+  },
+  "declaration_lines": [
+    "#[cfg(test)]",
+    "mod tests;"
+  ],
+  "snapshot_write_patterns": [
+    "\\bINSTA_(UPDATE=(always|unseen|new)|FORCE_PASS)",
+    "\\bcargo\\s+insta\\s+(accept|review)\\b",
+    "--accept\\b"
+  ]
 }

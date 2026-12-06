@@ -535,7 +535,6 @@ class IsolationTests(unittest.TestCase):
 
 
 class LeanCtxTests(unittest.TestCase):
-    AGENTS = Path(__file__).resolve().parents[1] / "templates" / "agents"
 
     def test_auto_uses_lean_ctx_only_when_installed(self):
         self.assertTrue(conductor_io.lean_ctx_enabled("auto", "/usr/bin/lean-ctx"))
@@ -574,10 +573,14 @@ class LeanCtxTests(unittest.TestCase):
         result = self.run_hook({"PATH": "/nonexistent", "CONDUCTOR_LEAN_CTX": "1"})
         self.assertEqual((result.returncode, result.stdout), (0, ""))
 
-    def test_every_agent_runs_the_hook_on_bash(self):
-        for agent in sorted(self.AGENTS.glob("*.md")):
-            with self.subTest(agent=agent.name):
-                self.assertIn("conductor lean-ctx-hook", agent.read_text())
+    def test_every_rendered_agent_runs_the_hooks(self):
+        from conductor import scaffold
+        settings = c.Settings(root=Path(__file__).resolve().parents[1] / "examples" / "edgewit", pack="rust")
+        for role in scaffold.ROLES:
+            with self.subTest(role=role):
+                text = scaffold.render_agent(settings, scaffold.load_pack("rust"), role)
+                self.assertIn("conductor lean-ctx-hook", text)
+                self.assertIn(f"conductor hook {role}", text)
 
 
 class ProgressTests(unittest.TestCase):

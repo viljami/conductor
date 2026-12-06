@@ -52,6 +52,10 @@ class RedCheck:
 @dataclass
 class Settings:
     root: Path = field(default_factory=Path.cwd)
+    name: str = ""  # the project's name in the agents' prompts; default: the root folder's name
+    pack: str = ""  # the language pack `conductor sync` renders with (packs/<pack>/)
+    check_command: str = "make check"  # what agents run before they finish (lint + unit tests)
+    skills: dict[str, list[str]] = field(default_factory=dict)  # extra skills per role, beyond the pack's
     human: str = ""  # who the digest mentions; default: the owner of `*` in .github/CODEOWNERS
     tasks_dir: str = "tasks"
     workflow_doc: str = "docs/workflow.md"
@@ -68,6 +72,10 @@ class Settings:
     version_key: str = "version"  # dotted path inside the version file, e.g. workspace.package.version
     version_hint: str = "Bump the version (\"Version bump\" in builder.md)."
     red_check: RedCheck = field(default_factory=RedCheck)
+
+    @property
+    def project_name(self) -> str:
+        return self.name or self.root.name
 
     @property
     def conductor_home(self) -> Path:
@@ -90,9 +98,14 @@ def load(root: Path | None = None, environ: dict[str, str] | None = None) -> Set
     data = tomllib.loads(path.read_text()) if path.exists() else {}
     project, budget, size = data.get("project", {}), data.get("budget", {}), data.get("size", {})
     version, red = data.get("version", {}), data.get("red_check", {})
+    commands, agents = data.get("commands", {}), data.get("agents", {})
     defaults = Settings()
     settings = Settings(
         root=root,
+        name=project.get("name", ""),
+        pack=project.get("pack", ""),
+        check_command=commands.get("check", defaults.check_command),
+        skills={role: list(v.get("skills", [])) for role, v in agents.items() if isinstance(v, dict)},
         human=project.get("human", ""),
         tasks_dir=project.get("tasks_dir", defaults.tasks_dir).rstrip("/"),
         workflow_doc=project.get("workflow_doc", defaults.workflow_doc),

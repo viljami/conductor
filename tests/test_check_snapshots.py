@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "packs" / "rust" / "scripts" / "check-snapshots.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "src" / "conductor" / "packs" / "rust" / "scripts" / "check-snapshots.sh"
 SNAPS = "crates/e2e/tests/compat/snapshots"
 
 
