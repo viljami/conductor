@@ -1,4 +1,4 @@
-"""Tests for the CI side of the role policy (.github/scripts/roles.py ci) on helper crates."""
+"""Tests for the CI side of the role policy (`conductor roles-ci`) on helper crates."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROLES = Path(__file__).resolve().parents[1] / "roles.py"
+ROOT = Path(__file__).resolve().parents[1]
+ENV = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "ROLES_POLICY": str(ROOT / "examples" / "edgewit" / "roles.json")}
 ROOT_MANIFEST = '[workspace]\nmembers = ["crates/*"]\n'
 
 
@@ -44,8 +45,8 @@ class HelperCrateTests(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def ci(self) -> subprocess.CompletedProcess:
-        env = {**os.environ, "ROLES_TARGET_REPO": str(self.repo)}
-        return subprocess.run([sys.executable, str(ROLES), "ci", self.base, "HEAD"],
+        env = {**ENV, "ROLES_TARGET_REPO": str(self.repo)}
+        return subprocess.run([sys.executable, "-m", "conductor", "roles-ci", self.base, "HEAD"],
                               env=env, capture_output=True, text=True)
 
     def test_test_writer_may_create_a_testkit_crate_and_use_it_from_tests(self):

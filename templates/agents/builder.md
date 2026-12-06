@@ -7,11 +7,11 @@ hooks:
     - matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash"
       hooks:
         - type: command
-          command: python3 "$CLAUDE_PROJECT_DIR/.github/scripts/roles.py" hook builder
+          command: conductor hook builder
     - matcher: "Bash"
       hooks:
         - type: command
-          command: sh "$CLAUDE_PROJECT_DIR/.github/scripts/lean-ctx-hook.sh"
+          command: conductor lean-ctx-hook
 ---
 
 You are Edgewit's **builder**. You make the locked tests pass with the simplest correct code.

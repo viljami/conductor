@@ -1,36 +1,23 @@
-#!/usr/bin/env python3
-"""The conductor: runs the agent pipeline over GitHub issues until the queue is empty, the budget is
-spent, or everything left needs a human. See docs/workflow.md ("The conductor").
+"""The conductor's pipeline: runs the agent roles over GitHub issues until the queue is empty, the budget is
+spent, or everything left needs a human. See docs/workflow.md ("The conductor"); the CLI is in cli.py.
 
-Usage:
-  conductor.py run [--max-items N] [--max-usd X]   work the queue
-  conductor.py status                              show the queue and the next action (read-only)
-  conductor.py setup [--done T-002 ...]            one time: labels, digest issue, issues for existing tasks
-  conductor.py merged PR                           mark the issues a merged PR closes as done (run by CI)
-
-State lives in issue labels; specs live in tasks/T-*.toml (`issue = N` links the two).
+State lives in issue labels; specs live in <tasks_dir>/T-*.toml (`issue = N` links the two).
 Only the conductor changes labels and merges (and CI, through `merged`, after any merge). Agents may only open inbox issues.
-Human-owned (lives under .github/).
 """
 
 from __future__ import annotations
 
-import argparse
 import fnmatch
-import os
 import re
-import shutil
 import signal
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import conductor_io
-import red_gate
-from conductor_io import Claude, Git, GitHub, GitHubError, OutOfTokens, StopNow, log
-
-ROOT = Path(__file__).resolve().parents[2]
+from . import red_gate, roles
+from .adapters import Claude, Git, GitHub, GitHubError, OutOfTokens, StopNow, log
+from .config import Settings
 READY, SPLIT, PROGRESS, HUMAN, EPIC = "state:ready", "state:needs-split", "state:in-progress", "state:needs-human", "state:epic"
 STATES = [READY, SPLIT, PROGRESS, HUMAN, EPIC]
 PRIORITIES = ["p0", "p1", "p2"]
@@ -46,17 +33,9 @@ LABELS = {
     CLARIFIED: ("bfdadc", "The product owner already tried to clarify this once"),
     DIGEST: ("ededed", "The conductor posts a run summary here"),
 }
-MAX_CHANGE_ROUNDS = int(os.environ.get("CONDUCTOR_MAX_CHANGE_ROUNDS", "2"))
-MAX_DIFF_LINES = int(os.environ.get("CONDUCTOR_MAX_DIFF_LINES", "300"))
-# How often the test writer may retry after a failed red check before the item goes to the human.
-RED_RETRIES = int(os.environ.get("CONDUCTOR_RED_RETRIES", "1"))
-# Lines that do not count towards the size tripwire: tests, specs, docs and the lockfile.
-NOT_COUNTED = ["*/tests/*", "*/tests.rs", "crates/edgewit-e2e/*", "crates/edgewit-testkit-*", "*.snap", "*/snapshots/*", "tasks/*", "docs/*", "Cargo.lock"]
 FLOWS = {"feature": ["test-writer", "builder"], "refactor": ["builder"], "tests": ["test-writer"], "docs": ["lead-dev"]}
 # GitHub's closing keywords: "Closes #12", "fixes #12", "Resolved: #12". Same-repository references only.
 CLOSING_REF = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b", re.IGNORECASE)
-PROTOCOL = ("End your final message with the ```conductor block described in docs/workflow.md (Conductor protocol). "
-            'Its body is one JSON object, e.g. {"status": "done"}; never YAML or `key: value` lines.')
 
 
 class Blocked(Exception):
@@ -95,9 +74,9 @@ def priority_rank(issue: dict) -> tuple[int, int]:
     return rank, issue["number"]
 
 
-def counted_lines(files: list[dict]) -> int:
+def counted_lines(files: list[dict], not_counted: list[str]) -> int:
     return sum(f["additions"] + f["deletions"] for f in files
-               if not any(fnmatch.fnmatchcase(f["filename"], p) for p in NOT_COUNTED))
+               if not any(fnmatch.fnmatchcase(f["filename"], p) for p in not_counted))
 
 
 def linked_issues(text: str) -> list[int]:
@@ -124,9 +103,14 @@ def deps_done(task: dict, tasks: dict[str, dict], open_numbers: set[int]) -> boo
 
 class Conductor:
     def __init__(self, gh: GitHub, git: Git, agent: Claude, budget: Budget, human: str,
-                 red_check=red_gate.check) -> None:
+                 red_check=None, settings: Settings | None = None) -> None:
         self.gh, self.git, self.agent, self.budget, self.human = gh, git, agent, budget, human
-        self.red_check = red_check
+        self.settings = settings or Settings()
+        self.red_check = red_check or (lambda cwd, base, task: red_gate.check(
+            cwd, base, task, self.settings.red_check, roles.policy()["test_paths"]))
+        self.protocol = (f"End your final message with the ```conductor block described in {self.settings.workflow_doc} "
+                         '(Conductor protocol). Its body is one JSON object, e.g. {"status": "done"}; never YAML or '
+                         "`key: value` lines.")
         self.events: list[str] = []
         self.triaged: set[int] = set()
         self.stop_requested = False
@@ -264,7 +248,7 @@ class Conductor:
                     f"\n      - ({r.get('owner')}) {r.get('item')}" for r in verdict.get("changes", [])))
                 if verdict["verdict"] == "merge" and "builder" in flow and not self.git.version_bumped(worktree):
                     verdict = {"verdict": "changes", "changes": [{"owner": "builder", "item":
-                               "Bump the workspace version in the root Cargo.toml (\"Version bump\" in builder.md)."}]}
+                               self.settings.version_hint}]}
                 if verdict["verdict"] == "merge":
                     self.merge(issue, task, pr, high_risk=bool(verdict.get("high_risk")))
                     return
@@ -273,8 +257,8 @@ class Conductor:
                     return
                 requests = verdict.get("changes", [])
                 round_no += 1
-                if round_no > MAX_CHANGE_ROUNDS + 1:
-                    self.escalate(number, f"**can not finish**: {MAX_CHANGE_ROUNDS} change rounds were not enough on {pr['html_url']}.\n\n"
+                if round_no > self.settings.max_change_rounds + 1:
+                    self.escalate(number, f"**can not finish**: {self.settings.max_change_rounds} change rounds were not enough on {pr['html_url']}.\n\n"
                                   + "\n".join(f"- ({r.get('owner')}) {r.get('item')}" for r in requests))
                     return
                 steps = self.round_steps(task, requests)
@@ -300,7 +284,7 @@ class Conductor:
         Round 1 is enforced: the test writer retries, then the item goes to the human. In later rounds the
         reviewer may ask for gap tests, which pass by design, so the report only informs the reviewer.
         """
-        for attempt in range(RED_RETRIES + 1):
+        for attempt in range(self.settings.red_retries + 1):
             if self.git.head(cwd) == base:
                 return ""
             problems, table = self.red_check(cwd, base, task)
@@ -312,9 +296,9 @@ class Conductor:
             log(f"  red check: {len(problems)} problem(s)")
             if round_no > 1:
                 return f"ℹ️ {head} (not enforced after round 1; reviewer: check that bug tests fail):\n{details}\n\n{table}"
-            if attempt < RED_RETRIES:
+            if attempt < self.settings.red_retries:
                 self.step("test-writer", task, pr, round_no, [], cwd, red_failure=f"{details}\n\n{table}")
-        raise Blocked("test-writer", "test-suspect", f"The red check still fails after {RED_RETRIES} retries:\n{details}\n\n{table}")
+        raise Blocked("test-writer", "test-suspect", f"The red check still fails after {self.settings.red_retries} retries:\n{details}\n\n{table}")
 
     def step(self, role: str, task: dict, pr: dict | None, round_no: int, requests: list[dict], cwd: Path,
              ci_failure: str = "", red_failure: str = "") -> None:
@@ -334,7 +318,7 @@ class Conductor:
         else:
             mine = [r["item"] for r in requests if r.get("owner") == role] or ["Make the new tests pass."]
             prompt = f"Round {round_no} on {where} for `{spec}`. Reviewer requests for you:\n" + "\n".join(f"- {m}" for m in mine)
-        prompt += "\nThe branch is checked out here. Commit locally; the conductor pushes and opens the PR. " + PROTOCOL
+        prompt += "\nThe branch is checked out here. Commit locally; the conductor pushes and opens the PR. " + self.protocol
         log(f"  round {round_no}: {role}" + (" fixes red CI" if ci_failure else " fixes the red check" if red_failure else ""))
         block = self.call(role, prompt, cwd)
         if block.get("status") != "done":
@@ -356,7 +340,7 @@ class Conductor:
 
     def review(self, task: dict, pr: dict, round_no: int, cwd: Path) -> dict:
         prompt = (f"Review PR #{pr['number']} for `{task['path']}`. This is review {round_no} of at most "
-                  f"{MAX_CHANGE_ROUNDS + 1}. CI (`ci-ok`) is green. " + PROTOCOL)
+                  f"{self.settings.max_change_rounds + 1}. CI (`ci-ok`) is green. " + self.protocol)
         block = self.call("reviewer", prompt, cwd)
         if block.get("status") != "done" or block.get("verdict") not in ("merge", "changes", "human"):
             return {"verdict": "human", "details": block.get("details", "no verdict")}
@@ -364,13 +348,13 @@ class Conductor:
 
     def merge(self, issue: dict, task: dict, pr: dict, high_risk: bool) -> None:
         number = issue["number"]
-        lines = counted_lines(self.gh.pr_files(pr["number"]))
+        lines = counted_lines(self.gh.pr_files(pr["number"]), self.settings.not_counted)
         if high_risk or HIGH_RISK in labels_of(issue):
             self.escalate(number, f"{pr['html_url']} is reviewed and green, but high-risk: please approve and merge it.")
             return
-        if lines > MAX_DIFF_LINES:
+        if lines > self.settings.max_diff_lines:
             self.escalate(number, f"{pr['html_url']} is reviewed and green, but changes {lines} non-test lines "
-                                  f"(tripwire {MAX_DIFF_LINES}). Merge it, or send it back for a split.")
+                                  f"(tripwire {self.settings.max_diff_lines}). Merge it, or send it back for a split.")
             return
         try:
             self.gh.merge_pr(pr["number"], f"{task['id']}: {task.get('title', '')} (#{pr['number']})")
@@ -431,7 +415,7 @@ class Conductor:
         refs = ", ".join(f"#{n}" for n in numbers)
         log(f"triage {refs}")
         block, merged = self.plan("product-owner", f"triage-{numbers[0]}", f"Plan: triage {refs}",
-                                  f"Triage inbox issues {refs} (mode: triage). " + PROTOCOL)
+                                  f"Triage inbox issues {refs} (mode: triage). " + self.protocol)
         if block is None:
             return
         tasks = self.git.tasks()
@@ -464,7 +448,7 @@ class Conductor:
         prio = next((p for p in PRIORITIES if p in labels_of(issue)), "p1")
         log(f"split #{number} {task['id']}: {task.get('title', '')}")
         block, merged = self.plan("lead-dev", f"split-{task['id']}", f"Plan: split {task['id']}",
-                                  f"Split `{task['path']}` (issue #{number}). " + PROTOCOL, number)
+                                  f"Split `{task['path']}` (issue #{number}). " + self.protocol, number)
         if block is None:
             return
         subtasks = [n for n in block.get("subtasks", []) if isinstance(n, int)]
@@ -567,11 +551,13 @@ class Conductor:
 
 
 # ---- commands -------------------------------------------------------------------------
-def human_from_codeowners() -> str:
-    for line in (ROOT / ".github" / "CODEOWNERS").read_text().splitlines():
+def human_from_codeowners(root: Path) -> str:
+    """The owner of `*` in .github/CODEOWNERS, or an empty string."""
+    path = root / ".github" / "CODEOWNERS"
+    for line in (path.read_text().splitlines() if path.exists() else []):
         if line.startswith("*") and "@" in line:
             return line.split("@", 1)[1].split()[0]
-    return "viljami"
+    return ""
 
 
 def repo_slug(git: Git) -> str:
@@ -631,8 +617,8 @@ def setup(conductor: Conductor, done: list[str]) -> None:
             print(f"{task['id']} → #{number}" + (" (closed)" if is_done else f" ({state})"))
         git("commit", "-am", "Link task specs to their GitHub issues\n\nState now lives in issue labels.", cwd=worktree)
         git.push(worktree, branch)
-        pr = gh.create_pr(branch, "Link task specs to their GitHub issues", "Made by `conductor.py setup`.")
-        print(f"Merge {pr['html_url']} before the first `conductor.py run`.")
+        pr = gh.create_pr(branch, "Link task specs to their GitHub issues", "Made by `conductor setup`.")
+        print(f"Merge {pr['html_url']} before the first `conductor run`.")
     finally:
         git.remove_worktree(worktree)
 
@@ -649,42 +635,3 @@ def merged(conductor: Conductor, number: int) -> None:
         print(f"#{issue} done")
     if not issues:
         print(f"PR #{number} closes no issue.")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = parser.add_subparsers(dest="command", required=True)
-    run_cmd = sub.add_parser("run")
-    run_cmd.add_argument("--max-items", type=int, default=int(os.environ.get("CONDUCTOR_MAX_ITEMS", "5")))
-    run_cmd.add_argument("--max-usd", type=float, default=float(os.environ.get("CONDUCTOR_MAX_USD", "50")))
-    sub.add_parser("status")
-    setup_cmd = sub.add_parser("setup")
-    setup_cmd.add_argument("--done", nargs="*", default=[], help="task ids that are already merged")
-    merged_cmd = sub.add_parser("merged")
-    merged_cmd.add_argument("pr", type=int, help="number of the merged pull request")
-    args = parser.parse_args()
-
-    home = Path(os.environ.get("CONDUCTOR_HOME", ROOT.parent / f"{ROOT.name}-conductor"))
-    conductor_io.LOG_FILE = home / "logs" / "conductor.log"
-    git = Git(ROOT, home / "worktrees")
-    budget = Budget(getattr(args, "max_items", 0), getattr(args, "max_usd", 0.0))
-    lean_ctx = conductor_io.lean_ctx_enabled(os.environ.get("CONDUCTOR_LEAN_CTX", "auto"), shutil.which("lean-ctx"))
-    agent = Claude(home / "logs", lean_ctx=lean_ctx)
-    conductor = Conductor(GitHub(repo_slug(git)), git, agent, budget, human_from_codeowners())
-    if args.command == "run":
-        log("lean-ctx: on, agents' shell output is compressed" if lean_ctx
-            else "lean-ctx: off (install it to compress agents' shell output, see docs/workflow.md)")
-        signal.signal(signal.SIGINT, conductor.request_stop)
-        signal.signal(signal.SIGTERM, conductor.request_stop)
-        conductor.run()
-        print(conductor.digest)
-    elif args.command == "status":
-        status(conductor)
-    elif args.command == "merged":
-        merged(conductor, args.pr)
-    else:
-        setup(conductor, args.done)
-
-
-if __name__ == "__main__":
-    main()

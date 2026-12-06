@@ -6,7 +6,8 @@ included, with --no-fail-fast. Each test function added since <base> must FAIL, 
 criteria the task marks `already_holds = true`: those pin behavior that exists already, so they must PASS.
 A test belongs to criterion AC17 when its name contains `ac17_` at the start or after `_` (`t001_ac17_...`).
 Added functions that never show up in the results are helpers or fixtures and are ignored.
-Human-owned.
+How the suite runs comes from `[red_check]` in conductor.toml; how new tests and results are read
+comes from the runner (`cargo` today; more arrive with the language packs).
 """
 
 from __future__ import annotations
@@ -14,25 +15,42 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
-from roles import CONFIG, matches
+from .config import RedCheck
+from .roles import matches
 
-FN = re.compile(r"^\+\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)")
-RESULT = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)", re.MULTILINE)
-IMAGE, CONTAINER = "edgewit:red", "edgewit-red"
+
+@dataclass(frozen=True)
+class Runner:
+    """How to read one language's test runner: new test functions in a diff, and per-test results."""
+    test_suffix: str
+    function: re.Pattern  # matches an added line ("+...") that defines a test function; group 1 = its name
+    result: re.Pattern  # findall gives (test name, outcome); outcome is "ok", "FAILED" or "ignored"
+
+
+RUNNERS = {
+    "cargo": Runner(
+        test_suffix=".rs",
+        function=re.compile(r"^\+\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)"),
+        result=re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)", re.MULTILINE),
+    ),
+}
+# Kept for callers of the in-repo version.
+FN, RESULT = RUNNERS["cargo"].function, RUNNERS["cargo"].result
 
 
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
-def new_test_functions(cwd: Path, base: str, red: str) -> set[str]:
+def new_test_functions(cwd: Path, base: str, red: str, test_paths: list[str], runner: Runner = RUNNERS["cargo"]) -> set[str]:
     names: set[str] = set()
     for path in git(cwd, "diff", "--name-only", base, red).split():
-        if matches(path, CONFIG["test_paths"]) and path.endswith(".rs"):
+        if matches(path, test_paths) and path.endswith(runner.test_suffix):
             diff = git(cwd, "diff", "-U0", base, red, "--", path)
-            names.update(m.group(1) for line in diff.splitlines() if (m := FN.match(line)))
+            names.update(m.group(1) for line in diff.splitlines() if (m := runner.function.match(line)))
     return names
 
 
@@ -41,9 +59,10 @@ def already_holds(task: dict) -> list[str]:
     return [a["id"].lower() for a in task.get("acceptance", []) if a.get("already_holds")]
 
 
-def judge(new: set[str], log: str, exit_code: int, held: list[str]) -> tuple[list[str], str]:
+def judge(new: set[str], log: str, exit_code: int, held: list[str],
+          runner: Runner = RUNNERS["cargo"]) -> tuple[list[str], str]:
     """Problems (empty when every new test behaves as required) and a Markdown table of the new tests."""
-    results = RESULT.findall(log)
+    results = runner.result.findall(log)
     rows, problems = [], []
     for name in sorted(new):
         outcomes = {outcome for test, outcome in results if re.search(rf"(^|::){re.escape(name)}($|::)", test)}
@@ -66,26 +85,30 @@ def judge(new: set[str], log: str, exit_code: int, held: list[str]) -> tuple[lis
     return problems, "\n".join(lines)
 
 
-def run_suite(cwd: Path) -> tuple[str, int]:
-    """Builds the image at the worktree's HEAD and runs every test against it. Returns the log and exit code."""
-    def sh(*cmd: str, env: dict | None = None) -> subprocess.CompletedProcess:
+def run_suite(cwd: Path, spec: RedCheck) -> tuple[str, int]:
+    """Runs `cleanup`, `setup`, the test command and `cleanup` again. Returns the log and the tests' exit code."""
+    def sh(cmd: list[str], env: dict | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
 
-    sh("docker", "rm", "-f", CONTAINER)
-    build = sh("docker", "build", "-t", IMAGE, ".")
-    if build.returncode == 0:
-        sh("docker", "run", "-d", "--name", CONTAINER, "-p", "9200:9200", IMAGE)
-    env = {**os.environ, "EDGEWIT_URL": "http://localhost:9200", "EDGEWIT_IMAGE": IMAGE}
+    for cmd in spec.cleanup:
+        sh(cmd)
+    note = ""
+    for cmd in spec.setup:
+        step = sh(cmd)
+        if step.returncode != 0:
+            note = f"`{' '.join(cmd)}` failed:\n{step.stderr[-2000:]}\n"
+            break
     try:
-        tests = sh("cargo", "test", "--workspace", "--locked", "--no-fail-fast", env=env)
+        tests = sh(spec.command, env={**os.environ, **spec.env})
     finally:
-        sh("docker", "rm", "-f", CONTAINER)
-    image_note = "" if build.returncode == 0 else f"docker build failed:\n{build.stderr[-2000:]}\n"
-    return image_note + tests.stdout + tests.stderr, tests.returncode
+        for cmd in spec.cleanup:
+            sh(cmd)
+    return note + tests.stdout + tests.stderr, tests.returncode
 
 
-def check(cwd: Path, base: str, task: dict) -> tuple[list[str], str]:
+def check(cwd: Path, base: str, task: dict, spec: RedCheck, test_paths: list[str]) -> tuple[list[str], str]:
     """Runs the red check on the worktree's HEAD against the tests added since `base`."""
+    runner = RUNNERS[spec.runner]
     red = git(cwd, "rev-parse", "HEAD").strip()
-    log, exit_code = run_suite(cwd)
-    return judge(new_test_functions(cwd, base, red), log, exit_code, already_holds(task))
+    log, exit_code = run_suite(cwd, spec)
+    return judge(new_test_functions(cwd, base, red, test_paths, runner), log, exit_code, already_holds(task), runner)

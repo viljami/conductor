@@ -8,9 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import red_gate  # noqa: E402
+from conductor import red_gate  # noqa: E402
+
+TEST_PATHS = __import__("json").loads(
+    (Path(__file__).resolve().parents[1] / "examples" / "edgewit" / "roles.json").read_text())["test_paths"]
 
 LOG = """
 test t001_ac1_new_behavior ... FAILED
@@ -80,7 +83,7 @@ class NewTestFunctionTests(unittest.TestCase):
             write("crates/edgewit/src/lib.rs", "pub fn not_a_test() {}\n")
             git("add", "-A")
             git("commit", "-q", "-m", "red")
-            self.assertEqual(red_gate.new_test_functions(repo, base, "HEAD"), {"ac1_new"})
+            self.assertEqual(red_gate.new_test_functions(repo, base, "HEAD", TEST_PATHS), {"ac1_new"})
 
 
 if __name__ == "__main__":
