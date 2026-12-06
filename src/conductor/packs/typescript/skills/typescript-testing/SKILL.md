@@ -41,7 +41,7 @@ describe("GET /scores", () => {
 - Where a fixture lives depends on who uses it:
   - one test file: in that file;
   - one app or package: its `tests/support/` folder;
-  - **more than one app or package:** a test helper package (`packages/testkit-<purpose>/`), used from `devDependencies` only. Reuse or extend one before creating one; keep each small and single-purpose.
+  - **more than one app or package:** a test helper package (`packages/testkit-<purpose>/`), used from `devDependencies` only. A helper package may have its own `dependencies`, other helper packages included. Reuse or extend one before creating one; keep each small and single-purpose.
 - **Builders for data** (`aScore({ points: 10 })`) with defaults, so a test names only the fields it cares about.
 - **Mock at the boundary only:** the network (MSW, or a fake server on a free port), the clock (`vi.useFakeTimers()`), randomness (inject a seeded generator). Never mock the module under test or its own internals; if that seems needed, the design wants a seam: stop with `spec-ambiguous` and say which.
 - Every test is independent: no shared mutable state between tests, no order dependence, `vi.restoreAllMocks()` in `afterEach` (or `restoreMocks: true` in config).
@@ -81,6 +81,6 @@ The root `package.json` provides `test` (`vitest run`), `typecheck` (`tsc -b` or
 
 - Does every criterion have a plain `ac…` test whose title the red check can read, at the lowest layer that can show it?
 - Is a criterion's value asserted explicitly, or hidden inside a large snapshot? Was every snapshot written from an allowed source?
-- Is there setup that should be a fixture, or a fixture copied between apps or packages that belongs in a testkit package? Does any shipped `package.json` list a testkit package outside `devDependencies`?
+- Is there setup that should be a fixture, or a fixture copied between apps or packages that belongs in a testkit package? Does any shipped `package.json` list a testkit package outside `devDependencies`, or reach one through another package?
 - Mocks only at boundaries? Any dependence on wall-clock time, real randomness, test order or `waitForTimeout`?
 - Any `.only`, `.skip`, `.todo`, or a loosened assertion in a later round?

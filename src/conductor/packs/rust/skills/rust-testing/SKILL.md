@@ -27,7 +27,7 @@ insta = { version = "1", features = ["json", "redactions"] }
 - **Fixtures** for setup: a running target, seeded data, a temporary data dir. Fixtures are named for what they give you (`store_with_numbers`), not how they build it. Where a fixture lives depends on who uses it:
   - one test file: in that file;
   - one crate's integration tests: a `tests/common/` module;
-  - **more than one crate:** a test helper crate (`crates/<name>-testkit-<purpose>/`), used from `[dev-dependencies]` only. Reuse or extend an existing helper crate before creating one; keep each one small and single-purpose. You may create these crates: see "Shared test helpers" in the test writer's instructions.
+  - **more than one crate:** a test helper crate (`crates/<name>-testkit-<purpose>/`), used from `[dev-dependencies]` only. A helper crate may have its own `[dependencies]`, other helper crates included. Reuse or extend an existing helper crate before creating one; keep each one small and single-purpose. You may create these crates: see "Shared test helpers" in the test writer's instructions.
 - Do not repeat a setup in several tests; turn it into a fixture. Do not copy a fixture or helper into a second crate; move it into a helper crate. Do not turn a single assertion into a case table.
 
 ## insta
@@ -55,4 +55,4 @@ The project may add rules here (its own testing skill), for example which tests 
 - Every snapshot diff is a test change. Is it explained by the task, and was it recorded from an allowed source?
 - Is a criterion's value asserted explicitly, or does it hide inside a large snapshot?
 - Is there boilerplate that should be a fixture or a `#[case]` table?
-- Is a helper copied between crates where a shared helper crate (new or existing) would do? Does a shipped crate depend on a helper crate outside `[dev-dependencies]`?
+- Is a helper copied between crates where a shared helper crate (new or existing) would do? Does a shipped crate depend on a helper crate outside `[dev-dependencies]`, directly or through another crate?
