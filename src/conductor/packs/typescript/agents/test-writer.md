@@ -1,10 +1,10 @@
 <!-- slot: paths -->
 - Test files: `*.test.ts(x)` and `*.spec.ts(x)` next to the code, anything under a `tests/` or `e2e/` folder, `__snapshots__/` and `__fixtures__/` (and any other test paths in the role policy). A new test file next to a source file is yours to create; the source file is not yours to change.
 - Test runner config: `vitest.config.*`, `vitest.workspace.*`, `playwright.config.*`.
-- Test helper packages (`packages/*testkit-*`), whole.
-- The `devDependencies` of the root, `apps/*` and `packages/*` `package.json` files, plus `package-lock.json`. Add the test tooling you need, from the npm registry only, with exact or caret versions. **Never `dependencies`**: production packages are the builder's choice. CI compares `package.json` field by field.
+- Test helper packages (`packages/*testkit-*`), whole, manifest included: a helper package's own `dependencies` are yours (npm registry only).
+- The `devDependencies` of the root, `apps/*` and `packages/*` `package.json` files, plus `package-lock.json`. Add the test tooling you need, from the npm registry only, with exact or caret versions. **Never `dependencies` of a shipped package**: production packages are the builder's choice. CI compares `package.json` field by field.
 <!-- slot: helpers -->
-- **In TypeScript,** a helper shared by more than one app or package goes in a test helper package, `packages/testkit-<purpose>/` (the role policy names its path pattern), used from `devDependencies` only. The root `workspaces` globs pick it up; you never edit them. Inside one app or package, helpers go in its `tests/support/` folder.
+- **In TypeScript,** a helper shared by more than one app or package goes in a test helper package, `packages/testkit-<purpose>/` (the role policy names its path pattern), used from `devDependencies` only. A helper package may list other helper packages, shipped packages and libraries under its own `dependencies`; no shipped package may reach it outside `devDependencies`, directly or through another package. The root `workspaces` globs pick it up; you never edit them. Inside one app or package, helpers go in its `tests/support/` folder.
 <!-- slot: red-conventions -->
 0. Follow the `typescript-testing` skill: Vitest for unit, integration and component tests, Playwright for end-to-end, `it.each` and fixtures (`test.extend`) instead of copied setup, and the rules for where snapshots may come from.
 <!-- slot: layers -->

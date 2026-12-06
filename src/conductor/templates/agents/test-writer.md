@@ -26,7 +26,7 @@ DRY applies to tests. When a fixture, builder, assertion helper or client wrappe
 
 - **Reuse first.** Look for an existing helper before you write one. Extend one when the helper fits its purpose.
 - **Small and single-purpose.** One concern per helper, a short public API, the same rules as all code.
-- **Test-only.** Shipped code never depends on a test helper; CI fails a commit that does.
+- **Test-only.** A test helper may have regular dependencies of its own, including other test helpers and the shipped packages it helps test: nothing ships it. Shipped code may use a test helper only as a test-only dependency, never as a regular one, directly or through another package; CI fails a change that does.
 - **Helpers, not tests.** A helper holds no acceptance tests. Helpers you write in RED must compile against today's code, so the new tests fail for the right reason.
 - **Moving an existing helper** into a shared one is fine when this task needs it in a second place. A wider cleanup is a spin-off, not part of this PR.
 {{> helpers}}

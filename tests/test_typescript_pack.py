@@ -177,8 +177,25 @@ class TestPackageCiTests(unittest.TestCase):
                 commit(self.repo, f"feat {spec}\n\nAgent-Role: builder")
                 result = self.ci()
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("test-only package '@game/testkit-http'", result.stdout)
+                self.assertIn("lists test helper '@game/testkit-http' as a shipped dependency", result.stdout)
                 run_git(self.repo, "reset", "-q", "--hard", self.base)
+
+    def test_testkit_package_may_have_dependencies_and_use_other_testkits(self):
+        write(self.repo, "packages/testkit-db/package.json", package("@game/testkit-db", {"pg": "^8"}))
+        write(self.repo, "packages/testkit-http/package.json",
+              package("@game/testkit-http", {"undici": "^7", "@game/testkit-db": "*", "@game/api": "*"}))
+        commit(self.repo, "tests\n\nAgent-Role: test-writer")
+        result = self.ci()
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_shipped_package_may_not_reach_a_testkit_package_through_another_package(self):
+        write(self.repo, "packages/schemas/package.json", package("@game/schemas", {"@game/testkit-http": "*"}))
+        write(self.repo, "apps/api/package.json", package("@game/api", {"@game/schemas": "*"}))
+        commit(self.repo, "human: wiring")
+        result = self.ci()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("'packages/schemas/package.json' lists test helper '@game/testkit-http'", result.stdout)
+        self.assertIn("'apps/api/package.json' would ship it too", result.stdout)
 
     def test_builder_may_create_a_shared_package(self):
         write(self.repo, "packages/schemas/package.json", package("@game/schemas", {"zod": "^4"}))

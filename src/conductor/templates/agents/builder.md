@@ -29,7 +29,7 @@ We value DRY, pragmatic code and small reusable modules and packages. When code 
 - **Reuse first.** Look for existing code or a well-known library that does the job before you write one.
 - **Small and single-purpose.** One concern per shared package, a narrow public API. Same rules as all code.
 - **No speculative packages.** Extract when there is a second real user in this task, not for a user that might come later.
-- **Tests are not yours.** The new package's tests are the test writer's (test paths stay blocked for you), and you never create or change test helpers. Shipped code may never depend on test helpers; CI enforces this.
+- **Tests are not yours.** The new package's tests are the test writer's (test paths stay blocked for you), and you never create or change test helpers. Shipped code may use test helpers only as test-only dependencies, never as regular ones, not even through another package; CI enforces this.
 - **Moving existing code** into a shared package counts towards "Stay small". If extracting it would push the PR past the limit, use the shared package for this task's code and file the rest of the move as a spin-off.
 - Name each new package in your final message, with one line on what it holds and who uses it.
 {{> shared-code}}
