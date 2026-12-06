@@ -1,0 +1,28 @@
+# The TypeScript language pack. `conductor init --pack typescript` seeds a project from it; `conductor sync`
+# renders the agents with its fragments (agents/<role>.md) and copies its skills.
+#
+# It assumes an npm workspaces repo: shipped code in apps/* (a backend, a browser frontend such as a PlayCanvas
+# game) and packages/* (shared libraries), tests in Vitest, end-to-end tests in Playwright. Other layouts work
+# after editing the seeded .github/roles.json.
+
+[pack]
+name = "typescript"
+description = "npm workspaces (frontend + backend): strict TypeScript, Vitest + Playwright tests, ESLint"
+
+[agents]
+# Skills each role loads (copied from skills/ into .claude/skills/).
+test-writer = ["typescript-testing"]
+builder = ["typescript-code"]
+reviewer = ["typescript-testing", "typescript-code"]
+
+[defaults]
+# conductor.toml values `init` writes for a new project. `check` expects the scripts the
+# `typescript-code` skill lists ("Project scripts") in the root package.json.
+check = "npm run lint && npm run typecheck && npm test"
+version_file = "package.json"
+version_key = "version"
+version_hint = "Bump the version in the root package.json (\"Version bump\" in builder.md)."
+not_counted = ["*.test.ts", "*.test.tsx", "*.spec.ts", "*.spec.tsx", "*/tests/*", "e2e/*", "*/e2e/*", "*/__snapshots__/*", "*/__fixtures__/*", "packages/*testkit-*", "tasks/*", "docs/*", "package-lock.json"]
+red_setup = ["npm ci"]
+red_command = "npx vitest run --reporter=tap-flat"
+red_runner = "vitest"

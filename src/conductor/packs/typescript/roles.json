@@ -1,0 +1,119 @@
+{
+  "_comment": "Single source of truth for agent path permissions. Read by `conductor hook <role>` (Claude Code PreToolUse hook) and `conductor roles-ci` (CI). Patterns use fnmatch: '*' also matches '/'. '@tests' expands to test_paths; 'packages/*testkit-*' are test-only helper packages the test writer owns, and no package.json may list one outside devDependencies. Test runner config (vitest/playwright config files) counts as test code: it shapes how the locked tests behave. Human-owned. 'secret_paths' are blocked for every role. 'dev_dependencies_only': the role may change only devDependencies in these package.json files. 'no_dev_dependencies': the role may change these package.json files except their devDependencies. Both are checked by CI per commit. 'auto_allow_commands': shell commands the hook approves without a permission prompt for that role (each segment of a compound command must start with one; anything else falls back to the normal prompt). 'may_record_snapshots': the role may run Vitest or Playwright in snapshot update mode. 'snapshot_write_patterns': shell commands (regex) that record or accept snapshots.",
+  "protected": [
+    "conductor.toml",
+    ".conductor/*",
+    ".github/*",
+    ".claude/*",
+    "CLAUDE.md",
+    "docs/workflow.md",
+    "tsconfig.json",
+    "tsconfig.base.json",
+    "eslint.config.*",
+    ".prettierrc*",
+    "prettier.config.*",
+    "biome.json",
+    "biome.jsonc",
+    ".nvmrc",
+    ".node-version"
+  ],
+  "secret_paths": [
+    ".env",
+    "*/.env",
+    ".env.*",
+    "*/.env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "*.keystore",
+    "*id_rsa*",
+    "*id_ed25519*",
+    "*id_ecdsa*",
+    "*.tfvars",
+    "*credentials*.json",
+    "*service-account*.json",
+    ".netrc",
+    "*/.netrc",
+    ".npmrc",
+    "*/.npmrc",
+    ".yarnrc.yml",
+    "*.token"
+  ],
+  "test_paths": [
+    "*.test.ts",
+    "*.test.tsx",
+    "*.spec.ts",
+    "*.spec.tsx",
+    "*/tests/*",
+    "e2e/*",
+    "*/e2e/*",
+    "*/__snapshots__/*",
+    "*/__fixtures__/*",
+    "packages/*testkit-*",
+    "vitest.config.*",
+    "*/vitest.config.*",
+    "vitest.workspace.*",
+    "playwright.config.*",
+    "*/playwright.config.*"
+  ],
+  "roles": {
+    "product-owner": {
+      "allow": [
+        "tasks/*",
+        "docs/spec.md"
+      ]
+    },
+    "lead-dev": {
+      "allow": [
+        "tasks/*",
+        "docs/architecture.md",
+        "docs/adr/*"
+      ]
+    },
+    "test-writer": {
+      "allow": [
+        "@tests",
+        "package-lock.json"
+      ],
+      "dev_dependencies_only": [
+        "package.json",
+        "apps/*/package.json",
+        "packages/*/package.json"
+      ],
+      "may_record_snapshots": true
+    },
+    "builder": {
+      "allow": [
+        "apps/*",
+        "packages/*",
+        "package.json",
+        "package-lock.json",
+        "docs/*",
+        "README.md"
+      ],
+      "deny": [
+        "@tests",
+        "docs/spec.md",
+        "docs/architecture.md",
+        "docs/adr/*"
+      ],
+      "no_dev_dependencies": [
+        "package.json",
+        "apps/*/package.json",
+        "packages/*/package.json"
+      ]
+    },
+    "reviewer": {
+      "allow": []
+    }
+  },
+  "snapshot_write_patterns": [
+    "\\bvitest\\b[^|;&]*\\s(-u|--update)(\\s|$)",
+    "\\b(npm|pnpm|yarn|bun)\\b[^|;&]*\\s(-u|--update)(\\s|$)",
+    "--update-snapshots\\b",
+    "\\bUPDATE_SNAPSHOTS?=",
+    "\\bplaywright\\b[^|;&]*\\s-u(\\s|$)"
+  ]
+}

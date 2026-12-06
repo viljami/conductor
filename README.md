@@ -6,7 +6,7 @@
 - a red check proves that new tests fail before the builder starts;
 - only small, reviewed PRs with green CI are merged automatically.
 
-The conductor itself does not depend on a language. Language packs supply the rest: test paths, manifest rules, prompt fragments and skills. Today the only pack is `rust`. It was extracted from [Edgewit](https://github.com/viljami/edgewit), together with its history; Edgewit's full design notes are in [docs/edgewit-workflow.md](docs/edgewit-workflow.md).
+The conductor itself does not depend on a language. Language packs supply the rest: test paths, manifest rules, prompt fragments and skills. There are two packs: `rust` and `typescript` (see [Packs](#packs)). The Rust pack was extracted from [Edgewit](https://github.com/viljami/edgewit), together with its history; Edgewit's full design notes are in [docs/edgewit-workflow.md](docs/edgewit-workflow.md).
 
 ## Prerequisites
 
@@ -38,7 +38,7 @@ Use the same tag everywhere: on your machine, in `uses:` in CI and in `conductor
 From the project's repository root:
 
 ```bash
-conductor init --pack rust --human <your-github-login>
+conductor init --pack rust --human <your-github-login>        # or --pack typescript
 ```
 
 `init` writes only the files that are missing, then runs `sync`:
@@ -67,7 +67,7 @@ Then do these by hand:
      secrets: inherit
    ```
 
-   It checks the PR against the role policy of the base branch, so a PR cannot loosen its own rules. Rust projects can also call the pack's `check-snapshots.sh` (in `src/conductor/packs/rust/scripts/`) from their lint job.
+   It checks the PR against the role policy of the base branch, so a PR cannot loosen its own rules. Rust projects can also call the pack's `check-snapshots.sh` (in `src/conductor/packs/rust/scripts/`) from their lint job; TypeScript projects can call `lint.sh` and `check-sources.sh` from `src/conductor/packs/typescript/scripts/`.
 3. **Owner.** Add `.github/CODEOWNERS` with `* @<you>`.
 4. **GitHub settings** for `main`: require a PR, require the `ci-ok` check, require review from code owners (with 0 required approvals), block force pushes, and allow squash merge only.
 5. **Labels and issues:** `conductor setup` creates the state and priority labels and the "Conductor digest" issue, and opens an issue for every existing task. Use `--done T-002 ...` for tasks that are already merged. If tasks needed issues, merge the PR it opens before the first run.
@@ -134,7 +134,18 @@ A pack is a folder in `src/conductor/packs/<name>/`:
 | `skills/<skill>/` | skills copied into `.claude/skills/` |
 | `scripts/` | CI helpers |
 
-The role policy compares manifests by format: `Cargo.toml` (`[dev-dependencies]`), `package.json` (`devDependencies`) and `pyproject.toml` (dependency groups and `dev`/`test` extras). The red check reads test results through a runner; today the only runner is `cargo`.
+The role policy compares manifests by format: `Cargo.toml` (`[dev-dependencies]`), `package.json` (`devDependencies`) and `pyproject.toml` (dependency groups and `dev`/`test` extras). The red check reads test results through a runner: `cargo`, or `vitest` (run with `--reporter=tap-flat`; a test is a `it(...)`/`test(...)` call with a string literal title, and its title is its name).
+
+### Packs
+
+| Pack | For | Tests | Skills |
+| --- | --- | --- | --- |
+| `rust` | Cargo workspaces | rstest + insta, red check with `cargo` | `rust-testing` |
+| `typescript` | npm workspaces: `apps/*` (backend, browser frontend such as a PlayCanvas game) and `packages/*` | Vitest (unit, integration, component, headless PlayCanvas) + Playwright (end to end), red check with `vitest` | `typescript-testing`, `typescript-code` |
+
+Both packs carry the same pragmatic rules in their own language: DRY through small single-purpose shared packages (crates, or npm workspace packages), self-documenting code with comments that say why, test helpers in test-only packages that shipped code may never depend on, and secrets wrapped in a redacting type so they never reach a log.
+
+The TypeScript pack expects the root `package.json` to define `lint`, `typecheck` and `test` scripts (`conductor.toml`'s `check` runs them) and Vitest 4 or later. Playwright tests are not judged per test by the red check, so a criterion that only an end-to-end test covers is red-checked by hand. Community skills can sit next to the pack's: copy one into `.claude/skills/<name>/` and list it under `[agents.<role>] skills`. For example, [antfu/skills](https://github.com/antfu/skills)' `vitest` skill (MIT) is a good API reference for the test writer; the pack's own skills hold the rules.
 
 ## Configuration
 
@@ -155,7 +166,7 @@ The role policy compares manifests by format: `Cargo.toml` (`[dev-dependencies]`
 | `[budget] red_retries` | `1` | test-writer retries after a failed red check |
 | `[size] not_counted` | `["tasks/*", "docs/*"]` | globs left out of the tripwire (tests, lockfiles, snapshots) |
 | `[version] file`, `key`, `hint` | none | file and dotted key (TOML or JSON) the builder must bump; without `file`, no bump is required |
-| `[red_check] runner` | `cargo` | how new tests and per-test results are read |
+| `[red_check] runner` | `cargo` | how new tests and per-test results are read: `cargo` or `vitest` |
 | `[red_check] cleanup`, `setup`, `command`, `env` | `cargo test --workspace --locked --no-fail-fast` | commands as strings or argument lists. `cleanup` runs before and after (errors ignored), `setup` stops at its first failure, and `command` runs every test |
 
 These environment variables override the file: `CONDUCTOR_MAX_ITEMS`, `CONDUCTOR_MAX_USD`, `CONDUCTOR_MAX_CHANGE_ROUNDS`, `CONDUCTOR_MAX_DIFF_LINES`, `CONDUCTOR_RED_RETRIES` and `CONDUCTOR_HOME`. Further tuning: `CONDUCTOR_LEAN_CTX` (`auto` / `on` / `off`), `CONDUCTOR_CLAUDE_FLAGS`, and `CONDUCTOR_CI_TIMEOUT_SECONDS` / `CONDUCTOR_AGENT_TIMEOUT_SECONDS`. The role hook reads the policy of `CLAUDE_PROJECT_DIR`; `ROLES_POLICY_ROOT`, `ROLES_TARGET_REPO` and `ROLES_POLICY` override where it looks.
@@ -180,5 +191,5 @@ pip install -e . && conductor version
 1. ✅ Package and `conductor.toml`.
 2. ✅ Rust pack, generic prompts, `init` / `sync`, reusable workflows (v0.1.0).
 3. Move Edgewit onto v0.1.0, run 3 to 5 items in shadow, then remove its in-repo copy.
-4. A TypeScript + PlayCanvas pack (vitest runner, `package.json` rules), with the next project.
+4. ✅ A TypeScript pack for frontend and backend, PlayCanvas included (vitest runner, `package.json` rules). Next: try it on the next project.
 5. A Python pack, so the conductor builds itself from a pinned release.

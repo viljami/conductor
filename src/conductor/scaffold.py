@@ -238,7 +238,8 @@ def conductor_toml(pack_name: str, pack: dict, name: str, human: str) -> str:
         "[red_check]",
         f"runner = {json.dumps(d.get('red_runner', 'cargo'))}",
         "# cleanup = []   # run before and after the tests, errors ignored (e.g. remove a container)",
-        "# setup = []     # e.g. build and start the app the e2e tests talk to",
+        (f"setup = {toml_list(d['red_setup'])}" if d.get("red_setup")
+         else "# setup = []     # e.g. build and start the app the e2e tests talk to"),
         f"command = {json.dumps(d.get('red_command', ''))}",
         "",
     ]

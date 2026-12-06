@@ -206,6 +206,24 @@ def test_crates_in_shipped_dependencies(commit: str, path: str) -> list[str]:
     return found
 
 
+def test_packages_in_shipped_dependencies(commit: str, path: str) -> list[str]:
+    """Test-only npm packages (a package.json under a test path, such as packages/testkit-*) that a package.json
+    lists outside devDependencies. Matched by package name, which is how workspaces resolve `*`, `workspace:*`
+    and plain versions alike, and by path for `file:` and `link:` specs."""
+    if matches(path, policy()["test_paths"]):
+        return []  # a test package may depend on another test package
+    test_manifests = [p for p in git("ls-tree", "-r", "--name-only", commit).split()
+                      if posixpath.basename(p) == "package.json" and matches(p, policy()["test_paths"])]
+    test_names = {manifest_at(commit, p).get("name") for p in test_manifests}
+    found = []
+    for name, spec in manifests.npm_shipped_dependencies(manifest_at(commit, path)).items():
+        local = spec.split(":", 1)[1] if isinstance(spec, str) and spec.startswith(("file:", "link:")) else None
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(path), local, "package.json")) if local else None
+        if name in test_names or (target and matches(target, policy()["test_paths"])):
+            found.append(name)
+    return found
+
+
 def ci(base: str, head: str) -> None:
     errors: list[str] = []
     for commit in git("rev-list", "--reverse", "--no-merges", f"{base}..{head}").split():
@@ -235,6 +253,9 @@ def ci(base: str, head: str) -> None:
             if allowed and posixpath.basename(path) == "Cargo.toml":
                 for name in test_crates_in_shipped_dependencies(commit, path):
                     errors.append(f"{short} ({role}): '{path}' lists test-only crate '{name}' outside [dev-dependencies]")
+            if allowed and posixpath.basename(path) == "package.json":
+                for name in test_packages_in_shipped_dependencies(commit, path):
+                    errors.append(f"{short} ({role}): '{path}' lists test-only package '{name}' outside devDependencies")
     for error in errors:
         print(f"::error::{error}")
     if errors:
