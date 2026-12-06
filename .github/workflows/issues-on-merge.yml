@@ -1,0 +1,42 @@
+# Reusable: marks the issues a merged PR closes as done, whoever merged it (the conductor, or a human):
+# closes each issue named by a closing keyword ("Closes #N"), removes its state:* label, and closes its
+# epic when it was the last open subtask. Call it from a `pull_request_target: closed` workflow, which
+# runs from main and runs no code from the PR (see templates/workflows/conductor.yml).
+name: conductor issues on merge
+
+on:
+  workflow_call:
+    inputs:
+      conductor-ref:
+        type: string
+        required: true
+    secrets:
+      CONDUCTOR_READ_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  done:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+      - name: Install conductor
+        env:
+          TOKEN: ${{ secrets.CONDUCTOR_READ_TOKEN }}
+          REF: ${{ inputs.conductor-ref }}
+        run: |
+          auth=""; [ -n "$TOKEN" ] && auth="x-access-token:${TOKEN}@"
+          pipx install "git+https://${auth}github.com/viljami/conductor@${REF}"
+      - name: Mark linked issues done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CONDUCTOR_HOME: ${{ runner.temp }}/conductor
+        run: conductor merged "$PR_NUMBER"

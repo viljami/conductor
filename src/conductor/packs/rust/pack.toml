@@ -1,0 +1,21 @@
+# The Rust language pack. `conductor init --pack rust` seeds a project from it; `conductor sync` renders
+# the agents with its fragments (agents/<role>.md) and copies its skills.
+
+[pack]
+name = "rust"
+description = "Cargo workspaces: rstest + insta tests, clippy pedantic, cargo-deny"
+
+[agents]
+# Skills each role loads (copied from skills/ into .claude/skills/).
+test-writer = ["rust-testing"]
+reviewer = ["rust-testing"]
+
+[defaults]
+# conductor.toml values `init` writes for a new project.
+check = "cargo fmt --check && cargo clippy --all-targets -- -D warnings -W clippy::pedantic && cargo test --workspace --locked"
+version_file = "Cargo.toml"
+version_key = "workspace.package.version"
+version_hint = "Bump the workspace version in the root Cargo.toml (\"Version bump\" in builder.md)."
+not_counted = ["*/tests/*", "*/tests.rs", "*.snap", "*/snapshots/*", "tasks/*", "docs/*", "Cargo.lock"]
+red_command = "cargo test --workspace --locked --no-fail-fast"
+red_runner = "cargo"

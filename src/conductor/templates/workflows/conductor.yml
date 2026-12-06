@@ -1,0 +1,35 @@
+# Written by `conductor init`. Marks the issues a merged PR closes as done, whoever merged it.
+# pull_request_target runs this from main, never from the PR's branch, so the write token is never
+# exposed to a PR's changes. Keep @CONDUCTOR_REF equal to the conductor version in the rest of CI.
+#
+# Add the role check to your CI workflow as a job, and list it in `ci-ok`'s needs:
+#
+#   roles:
+#     if: github.event_name == 'pull_request'
+#     uses: viljami/conductor/.github/workflows/roles.yml@CONDUCTOR_REF
+#     with: { conductor-ref: CONDUCTOR_REF }
+#     secrets: inherit
+name: conductor
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: conductor-issues-on-merge
+  cancel-in-progress: false
+
+jobs:
+  issues:
+    if: github.event.pull_request.merged == true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: viljami/conductor/.github/workflows/issues-on-merge.yml@CONDUCTOR_REF
+    with:
+      conductor-ref: CONDUCTOR_REF
+    secrets: inherit

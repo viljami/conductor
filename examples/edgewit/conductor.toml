@@ -2,6 +2,8 @@
 # Human-owned: list this file in `protected` in the role policy, since it decides where that policy lives.
 
 [project]
+name = "Edgewit"
+pack = "rust"
 human = "viljami"
 tasks_dir = "tasks"
 workflow_doc = "docs/workflow.md"
@@ -31,3 +33,12 @@ cleanup = ["docker rm -f edgewit-red"]
 setup = ["docker build -t edgewit:red .", "docker run -d --name edgewit-red -p 9200:9200 edgewit:red"]
 command = "cargo test --workspace --locked --no-fail-fast"
 env = { EDGEWIT_URL = "http://localhost:9200", EDGEWIT_IMAGE = "edgewit:red" }
+
+[commands]
+check = "make lint test"
+
+[agents.test-writer]
+skills = ["edgewit-testing"]
+
+[agents.reviewer]
+skills = ["edgewit-testing"]

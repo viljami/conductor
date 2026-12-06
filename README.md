@@ -6,9 +6,7 @@
 - a red check proves that new tests fail before the builder starts;
 - only small, reviewed PRs with green CI are merged automatically.
 
-It was extracted from [Edgewit](https://github.com/viljami/edgewit), together with its history. [docs/workflow.md](docs/workflow.md) has the full design: roles, labels, gates and the agent protocol.
-
-> **Status: phase 1.** The engine is a package with a `conductor` command, and project settings live in `conductor.toml`. The agent prompts and role policy are still Edgewit's (Rust). You copy them into a project by hand, and `conductor init` / `sync` will do it later. See [Roadmap](#roadmap).
+The conductor itself does not depend on a language. Language packs supply the rest: test paths, manifest rules, prompt fragments and skills. Today the only pack is `rust`. It was extracted from [Edgewit](https://github.com/viljami/edgewit), together with its history; Edgewit's full design notes are in [docs/edgewit-workflow.md](docs/edgewit-workflow.md).
 
 ## Prerequisites
 
@@ -20,8 +18,8 @@ On the machine that runs the conductor:
 | `git` | worktrees for each task (`../<repo>-conductor/worktrees`) |
 | [`gh`](https://cli.github.com), logged in | issues, labels, PRs, check runs and merges, through the REST API. The token needs read and write access to contents, issues and pull requests in the project repo |
 | [`claude`](https://code.claude.com) (Claude Code), logged in | runs each role headless (`claude -p --agent <role>`) |
-| [superpowers](https://github.com/obra/superpowers) plugin | the roles follow its skills; `templates/claude/settings.json` enables it |
-| The project's own toolchain | whatever the red check and the agents build with. For Edgewit, Rust and Docker |
+| [superpowers](https://github.com/obra/superpowers) plugin | the roles follow its skills; `conductor init` enables it in `.claude/settings.json` |
+| The project's toolchain | whatever its tests and red check need, for example Rust and Docker |
 | [`lean-ctx`](https://github.com/yvgude/lean-ctx) (optional) | compresses agents' shell output, which saves tokens |
 
 Headless agents get shell access. Run the conductor in a container, VM or devcontainer that has a GitHub token for the project repo only.
@@ -29,49 +27,50 @@ Headless agents get shell access. Run the conductor in a container, VM or devcon
 ## Install
 
 ```bash
-uv tool install "git+https://github.com/viljami/conductor@<tag-or-commit>"
-# or: pipx install "git+https://github.com/viljami/conductor@<tag-or-commit>"
+uv tool install "git+https://github.com/viljami/conductor@v0.1.0"     # or: pipx install ...
 conductor version
 ```
 
-Pin a tag or commit, and use the same pin wherever the project's CI installs it. The repo is private, so `git` needs credentials for it (`gh auth setup-git` is enough locally).
+Use the same tag everywhere: on your machine, in `uses:` in CI and in `conductor-ref`. The repo is private, so `git` needs credentials for it (`gh auth setup-git` is enough locally), and CI needs a `CONDUCTOR_READ_TOKEN` secret. A public repo could use a reusable workflow from a private one only if that private repo allows access in its Actions settings.
 
 ## Set up a project
 
-Run these steps once, from the project's repository root.
+From the project's repository root:
 
-1. **Settings.** Copy [`examples/edgewit/conductor.toml`](examples/edgewit/conductor.toml) to `conductor.toml` and edit it (see [Configuration](#configuration)). At minimum, set `human`, `[version]` and `[red_check]` for your stack.
-2. **Role policy.** Copy [`examples/edgewit/roles.json`](examples/edgewit/roles.json) to `.github/roles.json`. Adapt `test_paths`, each role's `allow` / `deny`, and `protected`. Keep `conductor.toml`, `.github/*` and `.claude/*` in `protected`.
-3. **Agents and Claude settings.** Copy `templates/agents/*.md` to `.claude/agents/` and `templates/claude/settings.json` to `.claude/settings.json`. Rewrite the project-specific parts of the prompts. Leave the `hooks:` blocks as they are: they call `conductor hook <role>` and `conductor lean-ctx-hook`.
-4. **Skills.** For a Rust project, copy `packs/rust/skills/rust-testing` to `.claude/skills/`, and `packs/rust/scripts/*.sh` to wherever your CI calls them.
-5. **Tasks.** Copy `templates/tasks/TEMPLATE.toml` to `tasks/`. Specs are named `tasks/T-<issue>.toml`.
-6. **Owner.** Add `.github/CODEOWNERS` with `* @<you>`. The digest mentions this person unless `human` is set.
-7. **CI.** Your CI must report one check run named **`ci-ok`**, which fails if any gate failed. The conductor waits for it before review and before merge. Also add the role check, which runs the policy from the base branch:
+```bash
+conductor init --pack rust --human <your-github-login>
+```
+
+`init` writes only the files that are missing, then runs `sync`:
+
+| File | Owner | What |
+| --- | --- | --- |
+| `conductor.toml` | you | settings, seeded from the pack (see [Configuration](#configuration)) |
+| `.github/roles.json` | you | role policy: protected paths, test paths, what each role may edit |
+| `docs/workflow.md` | you | the workflow the agents read: pipeline, labels, protocol, escape hatches |
+| `tasks/TEMPLATE.toml` | you | the task spec format |
+| `.claude/settings.json` | you | enables superpowers |
+| `.github/workflows/conductor.yml` | you | after any merge, closes the issues the PR closes (calls a reusable workflow) |
+| `.claude/agents/*.md`, `.claude/skills/<pack skills>/` | `sync` | rendered; see [Agents and packs](#agents-and-packs) |
+| `.conductor/lock.json` | `sync` | conductor version, pack, and a hash per rendered file |
+
+Then do these by hand:
+
+1. **Review** `conductor.toml` (the `check` command, `[version]`, `[red_check]`) and `.github/roles.json`. Keep `conductor.toml`, `.conductor/*`, `.github/*` and `.claude/*` in `protected`.
+2. **CI.** Your CI must report one check named **`ci-ok`**, which fails if any gate failed. The conductor waits for it before review and before merge. Add the role check as a job, and list it in `ci-ok`'s `needs`:
 
    ```yaml
    roles:
      if: github.event_name == 'pull_request'
-     runs-on: ubuntu-latest
-     steps:
-       - uses: actions/checkout@v4
-         with: { ref: "${{ github.base_ref }}", path: policy }
-       - uses: actions/checkout@v4
-         with: { ref: "${{ github.event.pull_request.head.sha }}", path: pr, fetch-depth: 0 }
-       - run: pipx install "git+https://github.com/viljami/conductor@<tag-or-commit>"
-       - env: { ROLES_POLICY_ROOT: policy, ROLES_TARGET_REPO: pr }
-         run: conductor roles-ci "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
+     uses: viljami/conductor/.github/workflows/roles.yml@v0.1.0
+     with: { conductor-ref: v0.1.0 }
+     secrets: inherit
    ```
 
-   Copy `templates/workflows/issues-on-merge.yml` too. After any merge, including a merge by hand, it closes the issues the PR body closes (`Closes #N`). While this repo is private, both installs need a read token (`CONDUCTOR_READ_TOKEN`).
-8. **GitHub settings** for `main`: require a PR, require the `ci-ok` check, require review from code owners (with 0 required approvals), block force pushes, and allow squash merge only. See "GitHub settings" in docs/workflow.md.
-9. **Labels and issues.** Run:
-
-   ```bash
-   conductor setup                 # state/priority labels, the "Conductor digest" issue, an issue per existing task
-   conductor setup --done T-002    # same, marking tasks that are already merged
-   ```
-
-   If existing tasks have no issue yet, it opens a PR that links each spec to its issue. Merge that PR before the first run.
+   It checks the PR against the role policy of the base branch, so a PR cannot loosen its own rules. Rust projects can also call the pack's `check-snapshots.sh` (in `src/conductor/packs/rust/scripts/`) from their lint job.
+3. **Owner.** Add `.github/CODEOWNERS` with `* @<you>`.
+4. **GitHub settings** for `main`: require a PR, require the `ci-ok` check, require review from code owners (with 0 required approvals), block force pushes, and allow squash merge only.
+5. **Labels and issues:** `conductor setup` creates the state and priority labels and the "Conductor digest" issue, and opens an issue for every existing task. Use `--done T-002 ...` for tasks that are already merged. If tasks needed issues, merge the PR it opens before the first run.
 
 ## Use
 
@@ -98,30 +97,68 @@ conductor roles-ci <base> <head>   # role check over every agent commit in base.
 conductor merged <pr>              # mark the issues a merged PR closes as done
 ```
 
+## Agents and packs
+
+The agent files in `.claude/agents/` are rendered, so don't edit them. Each one is assembled from three parts:
+
+1. a generic prompt per role ([`src/conductor/templates/agents/`](src/conductor/templates/agents/)), which works in any language;
+2. the pack's fragments (`src/conductor/packs/<pack>/agents/<role>.md`), for example Cargo and insta rules;
+3. your project's fragments, in `.conductor/agents/<role>.md`.
+
+A fragment file fills named places in the template:
+
+```markdown
+<!-- slot: rules -->
+- No jemalloc in any form.
+<!-- slot: attack -->
+- **Durability:** `kill -9` during writes, a restart during recovery.
+```
+
+Each template shows its slots as `{{> name}}` lines. A fragment for a slot the template doesn't have is an error. The renderer also adds each role's skills (from the pack, plus `[agents.<role>] skills` in `conductor.toml`) and the enforcing hooks to the front matter.
+
+```bash
+conductor sync            # re-render after changing fragments, conductor.toml or the conductor version
+conductor sync --check    # in CI: exit 1 if the rendered files are out of date or edited by hand
+conductor sync --force    # overwrite rendered files that were edited by hand
+```
+
+`sync` never overwrites a rendered file whose content no longer matches its hash in `.conductor/lock.json`. It reports the file instead.
+
+A pack is a folder in `src/conductor/packs/<name>/`:
+
+| File | What |
+| --- | --- |
+| `pack.toml` | skills per role, and the `conductor.toml` defaults `init` writes (check command, version file, red-check runner) |
+| `roles.json` | the role policy `init` seeds: test paths, manifests, `declaration_lines`, `snapshot_write_patterns` |
+| `agents/<role>.md` | prompt fragments |
+| `skills/<skill>/` | skills copied into `.claude/skills/` |
+| `scripts/` | CI helpers |
+
+The role policy compares manifests by format: `Cargo.toml` (`[dev-dependencies]`), `package.json` (`devDependencies`) and `pyproject.toml` (dependency groups and `dev`/`test` extras). The red check reads test results through a runner; today the only runner is `cargo`.
+
 ## Configuration
 
-`conductor.toml` sits at the project root. The project root is `CONDUCTOR_PROJECT` if set, otherwise the git top level of the current directory. Every key is optional.
+`conductor.toml` sits at the project root. The project root is `CONDUCTOR_PROJECT` if set, otherwise the git top level of the current directory. Every key is optional. [examples/edgewit/](examples/edgewit/) has a full file, with Edgewit's fragments and its own skill.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `[project] name` | the folder's name | the project's name in the prompts |
+| `[project] pack` | none | the language pack `sync` renders with |
 | `[project] human` | `*` owner in `.github/CODEOWNERS` | GitHub login the conductor mentions when it needs you |
-| `[project] tasks_dir` | `tasks` | where `T-<issue>.toml` specs live |
-| `[project] workflow_doc` | `docs/workflow.md` | the doc agents are pointed to for the protocol |
-| `[project] policy` | `.github/roles.json` | the role policy |
+| `[project] tasks_dir`, `workflow_doc`, `policy` | `tasks`, `docs/workflow.md`, `.github/roles.json` | where the specs, the workflow doc and the role policy live |
 | `[project] home` | `../<repo>-conductor` | worktrees and logs |
+| `[commands] check` | `make check` | what agents run before they finish |
+| `[agents.<role>] skills` | none | extra skills for a role, from `.claude/skills/` or the pack |
 | `[budget] max_items`, `max_usd` | `5`, `50` | run budget; the conductor stops between items |
 | `[budget] max_change_rounds` | `2` | review rounds before "can not finish" |
 | `[budget] max_diff_lines` | `300` | auto-merge size tripwire |
 | `[budget] red_retries` | `1` | test-writer retries after a failed red check |
 | `[size] not_counted` | `["tasks/*", "docs/*"]` | globs left out of the tripwire (tests, lockfiles, snapshots) |
-| `[version] file`, `key` | none | file and dotted key (TOML or JSON) the builder must bump; no `file` means no bump is required |
-| `[version] hint` | generic | what the builder is told when the bump is missing |
+| `[version] file`, `key`, `hint` | none | file and dotted key (TOML or JSON) the builder must bump; without `file`, no bump is required |
 | `[red_check] runner` | `cargo` | how new tests and per-test results are read |
 | `[red_check] cleanup`, `setup`, `command`, `env` | `cargo test --workspace --locked --no-fail-fast` | commands as strings or argument lists. `cleanup` runs before and after (errors ignored), `setup` stops at its first failure, and `command` runs every test |
 
-These environment variables override the file: `CONDUCTOR_MAX_ITEMS`, `CONDUCTOR_MAX_USD`, `CONDUCTOR_MAX_CHANGE_ROUNDS`, `CONDUCTOR_MAX_DIFF_LINES`, `CONDUCTOR_RED_RETRIES` and `CONDUCTOR_HOME`. Further tuning: `CONDUCTOR_LEAN_CTX` (`auto` / `on` / `off`), `CONDUCTOR_CLAUDE_FLAGS`, and `CONDUCTOR_CI_TIMEOUT_SECONDS` / `CONDUCTOR_AGENT_TIMEOUT_SECONDS`.
-
-The role hook reads the policy of `CLAUDE_PROJECT_DIR`. `ROLES_POLICY_ROOT` and `ROLES_TARGET_REPO` let CI check a PR against the base branch's policy, and `ROLES_POLICY` points to a policy file directly.
+These environment variables override the file: `CONDUCTOR_MAX_ITEMS`, `CONDUCTOR_MAX_USD`, `CONDUCTOR_MAX_CHANGE_ROUNDS`, `CONDUCTOR_MAX_DIFF_LINES`, `CONDUCTOR_RED_RETRIES` and `CONDUCTOR_HOME`. Further tuning: `CONDUCTOR_LEAN_CTX` (`auto` / `on` / `off`), `CONDUCTOR_CLAUDE_FLAGS`, and `CONDUCTOR_CI_TIMEOUT_SECONDS` / `CONDUCTOR_AGENT_TIMEOUT_SECONDS`. The role hook reads the policy of `CLAUDE_PROJECT_DIR`; `ROLES_POLICY_ROOT`, `ROLES_TARGET_REPO` and `ROLES_POLICY` override where it looks.
 
 ## Develop
 
@@ -132,15 +169,16 @@ pip install -e . && conductor version
 
 | Path | What |
 | --- | --- |
-| `src/conductor/` | `engine.py` (pipeline), `adapters.py` (GitHub, git, Claude), `roles.py` (policy), `red_gate.py`, `config.py`, `cli.py` |
-| `packs/rust/` | Rust lint, snapshot and source checks, and the `rust-testing` skill |
-| `templates/` | agent prompts, task template, workflows and Claude settings (Edgewit-flavored for now) |
-| `examples/edgewit/` | Edgewit's `conductor.toml` and role policy |
+| `src/conductor/` | `engine.py` (pipeline), `adapters.py` (GitHub, git, Claude), `roles.py` (policy), `manifests.py`, `red_gate.py`, `config.py`, `scaffold.py` (init/sync), `cli.py` |
+| `src/conductor/templates/` | generic role prompts, workflow doc, task template, Claude settings, workflow caller |
+| `src/conductor/packs/` | language packs |
+| `.github/workflows/roles.yml`, `issues-on-merge.yml` | reusable workflows that projects call |
+| `examples/edgewit/` | Edgewit's `conductor.toml`, role policy, fragments and project skill |
 
 ## Roadmap
 
-1. Package and `conductor.toml` (this version).
-2. Move the Rust rules out of `roles.py` and the prompts into `packs/rust/`; add `conductor init --pack <lang>` and `conductor sync`; reusable workflows; tag v0.1.0.
-3. Move Edgewit onto the pinned tool, then remove its in-repo copy.
-4. A TypeScript + PlayCanvas pack.
+1. ✅ Package and `conductor.toml`.
+2. ✅ Rust pack, generic prompts, `init` / `sync`, reusable workflows (v0.1.0).
+3. Move Edgewit onto v0.1.0, run 3 to 5 items in shadow, then remove its in-repo copy.
+4. A TypeScript + PlayCanvas pack (vitest runner, `package.json` rules), with the next project.
 5. A Python pack, so the conductor builds itself from a pinned release.

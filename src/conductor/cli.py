@@ -8,6 +8,8 @@ Usage:
   conductor hook ROLE                           Claude Code PreToolUse hook for an agent role
   conductor lean-ctx-hook                       Claude Code PreToolUse hook: compress agents' shell output
   conductor roles-ci BASE HEAD                  CI check of role boundaries over BASE..HEAD
+  conductor init --pack PACK [--human LOGIN]    write a project's starting files, then sync
+  conductor sync [--check] [--force]            render the agents and skills from the pack and .conductor/
   conductor version                             print the installed version
 
 Settings come from conductor.toml at the project root (CONDUCTOR_PROJECT, else the git top level of the
@@ -22,7 +24,7 @@ import shutil
 import signal
 import sys
 
-from . import __version__, adapters, config, roles
+from . import __version__, adapters, config, roles, scaffold
 from .adapters import Claude, Git, GitHub, log
 from .engine import Budget, Conductor, human_from_codeowners, merged, repo_slug, setup, status
 
@@ -36,6 +38,29 @@ def lean_ctx_hook() -> None:
     if os.environ.get("CONDUCTOR_LEAN_CTX") != "1" or shutil.which("lean-ctx") is None:
         return
     os.execvp("lean-ctx", ["lean-ctx", "hook", "rewrite"])
+
+
+def run_scaffold(args: argparse.Namespace) -> None:
+    if args.command == "init":
+        created, existing = scaffold.init(config.load(), args.pack, args.human)
+        for rel in created:
+            print(f"created  {rel}")
+        for rel in existing:
+            print(f"kept     {rel} (already there)")
+    settings = config.load()  # init may just have written conductor.toml
+    if args.command == "init" and not settings.pack:
+        sys.exit("conductor.toml has no [project] pack; set it, then run `conductor sync`")
+    result = scaffold.sync(settings, force=getattr(args, "force", False), check=getattr(args, "check", False))
+    verb = "would write" if getattr(args, "check", False) else "wrote"
+    for rel in result.written:
+        print(f"{verb:<12} {rel}")
+    for rel in result.kept:
+        print(f"edited by hand, left alone (use --force to overwrite): {rel}")
+    for rel in result.stale:
+        print(f"no longer rendered, remove it if unused: {rel}")
+    print(f"{len(result.unchanged)} file(s) already up to date.")
+    if getattr(args, "check", False) and (result.written or result.kept):
+        sys.exit(1)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -57,6 +82,12 @@ def main(argv: list[str] | None = None) -> None:
     ci_cmd.add_argument("base")
     ci_cmd.add_argument("head")
     sub.add_parser("version")
+    init_cmd = sub.add_parser("init")
+    init_cmd.add_argument("--pack", required=True, help="language pack: " + ", ".join(scaffold.packs()))
+    init_cmd.add_argument("--human", default="", help="GitHub login the conductor mentions when it needs you")
+    sync_cmd = sub.add_parser("sync")
+    sync_cmd.add_argument("--check", action="store_true", help="write nothing; exit 1 if anything would change")
+    sync_cmd.add_argument("--force", action="store_true", help="also overwrite rendered files edited by hand")
     args = parser.parse_args(argv)
 
     # Hooks and CI checks need no GitHub, git worktrees or Claude: keep them fast and dependency-free.
@@ -68,6 +99,11 @@ def main(argv: list[str] | None = None) -> None:
         return roles.ci(args.base, args.head)
     if args.command == "version":
         return print(__version__)
+    if args.command in ("init", "sync"):
+        try:
+            return run_scaffold(args)
+        except scaffold.ScaffoldError as err:
+            sys.exit(f"conductor {args.command}: {err}")
 
     settings = config.load()
     home = settings.conductor_home

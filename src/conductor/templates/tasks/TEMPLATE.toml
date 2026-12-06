@@ -1,6 +1,6 @@
 # Task definition. Written by the product owner (or the lead dev for subtasks).
-# Ready gate: every [[acceptance]] has a runnable `check`, and the scope traces to docs/spec.md.
-# Name the file after its GitHub issue: tasks/T-<issue>.toml. State (ready, in progress, done)
+# Ready gate: every [[acceptance]] has a runnable `check`, and the scope traces to the spec.
+# Name the file after its GitHub issue: T-<issue>.toml. State (ready, in progress, done)
 # lives in the issue's labels, set only by the conductor (docs/workflow.md).
 
 id = "T-000"
@@ -11,8 +11,7 @@ parent = "" # id of the task this was split from, if any
 depends_on = [] # ids of tasks that must be merged first
 source = "" # where it came from, e.g. "#12" or "spec §5"
 spec_refs = [] # e.g. ["spec §3 D1", "spec §5 bulk"]
-opensearch_refs = [
-] # OpenSearch doc URLs that define the behavior (source of truth)
+refs = [] # documents that define the behavior (standards, upstream docs, designs): the source of truth
 
 goal = """
 One paragraph: what changes for the user, and why.
@@ -24,10 +23,10 @@ out_of_scope = [
 
 [[acceptance]]
 id = "AC1"
-given = "an index `logs` with mapping {...}"
-when = "POST /logs/_update/1 with {\"doc\": {\"level\": \"warn\"}}"
-then = "200, result = \"updated\", GET /logs/_doc/1 returns level = warn and all other fields unchanged"
-check = "cargo test -p edgewit-e2e --test compat ac1_"                                                   # must fail before the build and pass after
+given = "a saved game with 3 lives"
+when = "the player is hit"
+then = "lives = 2 and the HUD shows 2"
+check = "<test command that runs only this criterion's tests, e.g. filtered by ac1_>" # must fail before the build and pass after
 # already_holds = true # only when the behavior exists before this task: its tests must then PASS before the build
 
 [budget]

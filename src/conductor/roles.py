@@ -23,10 +23,10 @@ import posixpath
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 from . import config as settings
+from . import manifests
 
 
 def _policy_root() -> Path:
@@ -48,7 +48,6 @@ def policy() -> dict:
 
 
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-DECLARATION_LINES = {"", "#[cfg(test)]", "mod tests;"}
 # Shell commands no agent may run, whatever its role.
 FORBIDDEN_COMMANDS = [
     (r"\bgit\s+push\b.*\s(--force|-f)\b", "force push"),
@@ -70,9 +69,6 @@ FORBIDDEN_COMMANDS = [
     (r"\bdocker\s+(push|login)\b", "pushing images or registry logins (CI publishes)"),
     (r"\bnc\b.*\s-[a-zA-Z]*[ec]\b", "nc with command execution"),
 ]
-# Writing or force-passing snapshots changes test expectations: only roles with
-# "may_record_snapshots" (the test writer) may do it.
-SNAPSHOT_WRITE = re.compile(r"\bINSTA_(UPDATE=(always|unseen|new)|FORCE_PASS)|\bcargo\s+insta\s+(accept|review)\b|--accept\b")
 AGENT_ROLE_LINE = re.compile(r"^Agent-Role:\s*(\S+)\s*$", re.MULTILINE)
 SHELL_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")
 
@@ -138,7 +134,10 @@ def hook(role: str) -> None:
         for pattern, what in FORBIDDEN_COMMANDS:
             if re.search(pattern, command):
                 block(what)
-        if SNAPSHOT_WRITE.search(command) and not policy()["roles"][role].get("may_record_snapshots"):
+        # Writing or force-passing snapshots changes test expectations: only roles with
+        # "may_record_snapshots" (the test writer) may do it. The patterns come from the language pack.
+        if (any(re.search(p, command) for p in policy().get("snapshot_write_patterns", []))
+                and not policy()["roles"][role].get("may_record_snapshots")):
             block(f"role '{role}' may not write or accept snapshots (they are test expectations)")
         if re.search(r"\bgit\s+(commit|push)\b", command) and not policy()["roles"][role].get("allow"):
             block(f"role '{role}' does not commit; report through the PR instead")
@@ -169,46 +168,26 @@ def declaration_only_change(commit: str, path: str) -> bool:
     diff = git("diff", "-U0", f"{commit}^", commit, "--", path)
     changed = [line[1:].strip() for line in diff.splitlines()
                if line[:1] in "+-" and not line.startswith(("+++", "---"))]
-    return all(line in DECLARATION_LINES for line in changed)
-
-
-def dev_dependency_tables(manifest: dict) -> tuple[dict, dict]:
-    """Split a Cargo.toml into (its dev-dependency tables, everything else)."""
-    rest = {k: v for k, v in manifest.items() if k not in ("dev-dependencies", "dev_dependencies", "target")}
-    dev = {"dev-dependencies": manifest.get("dev-dependencies"), "dev_dependencies": manifest.get("dev_dependencies")}
-    for cfg, table in manifest.get("target", {}).items():
-        dev[f"target.{cfg}"] = {k: v for k, v in table.items() if k in ("dev-dependencies", "dev_dependencies")}
-        rest[f"target.{cfg}"] = {k: v for k, v in table.items() if k not in ("dev-dependencies", "dev_dependencies")}
-    # An empty table is no change: a new crate's manifest may carry an empty [dev-dependencies].
-    return {k: v for k, v in dev.items() if v}, rest
+    return all(line in {"", *policy().get("declaration_lines", [])} for line in changed)
 
 
 def manifest_at(commit: str, path: str) -> dict:
     try:
-        return tomllib.loads(git("show", f"{commit}:{path}"))
+        return manifests.parse(path, git("show", f"{commit}:{path}"))
     except subprocess.CalledProcessError:
         return {}  # file does not exist at that commit
 
 
 def manifest_change_ok(commit: str, path: str, how: str) -> bool:
-    before_dev, before_rest = dev_dependency_tables(manifest_at(f"{commit}^", path))
-    after_dev, after_rest = dev_dependency_tables(manifest_at(commit, path))
+    before_dev, before_rest = manifests.split(path, manifest_at(f"{commit}^", path))
+    after_dev, after_rest = manifests.split(path, manifest_at(commit, path))
     if how == "dev-deps-only":
         return before_rest == after_rest
     return before_dev == after_dev
 
 
-SHIPPED_DEPENDENCY_TABLES = ("dependencies", "build-dependencies", "build_dependencies")
-
-
-def shipped_dependencies(manifest: dict) -> dict:
-    """Every dependency that is built into the crate itself (not its tests), target tables included."""
-    tables = [manifest] + list(manifest.get("target", {}).values())
-    return {name: spec for table in tables for key in SHIPPED_DEPENDENCY_TABLES for name, spec in table.get(key, {}).items()}
-
-
 def test_crates_in_shipped_dependencies(commit: str, path: str) -> list[str]:
-    """Test-only crates (test paths such as edgewit-testkit-*) that `path` lists outside [dev-dependencies].
+    """Test-only crates (test paths such as <name>-testkit-*) that a Cargo.toml lists outside [dev-dependencies].
 
     Test crates skip the security gates for shipped code, so a regular dependency on one would ship
     unchecked code. `{ workspace = true }` is resolved through the root [workspace.dependencies].
@@ -217,7 +196,7 @@ def test_crates_in_shipped_dependencies(commit: str, path: str) -> list[str]:
         return []  # a test crate may depend on another test crate
     workspace = manifest_at(commit, "Cargo.toml").get("workspace", {}).get("dependencies", {})
     found = []
-    for name, spec in shipped_dependencies(manifest_at(commit, path)).items():
+    for name, spec in manifests.cargo_shipped_dependencies(manifest_at(commit, path)).items():
         base = posixpath.dirname(path)
         if isinstance(spec, dict) and spec.get("workspace"):
             spec, base = workspace.get(name, {}), ""
@@ -245,11 +224,14 @@ def ci(base: str, head: str) -> None:
             if not allowed:
                 errors.append(f"{short} ({role}): {how}")
             elif how == "declarations" and not declaration_only_change(commit, path):
-                errors.append(f"{short} ({role}): '{path}' may only gain or lose '#[cfg(test)] mod tests;'")
+                lines = ", ".join(f"'{line}'" for line in policy().get("declaration_lines", []))
+                errors.append(f"{short} ({role}): '{path}' may only gain or lose the lines {lines}")
+            elif how in ("dev-deps-only", "no-dev-deps") and not manifests.supported(path):
+                errors.append(f"{short} ({role}): '{path}' is listed as a manifest, but its format is unknown")
             elif how == "dev-deps-only" and not manifest_change_ok(commit, path, how):
-                errors.append(f"{short} ({role}): '{path}' may only change [dev-dependencies]")
+                errors.append(f"{short} ({role}): '{path}' may only change its test-only dependencies")
             elif how == "no-dev-deps" and not manifest_change_ok(commit, path, how):
-                errors.append(f"{short} ({role}): '{path}' must not change [dev-dependencies] (they shape the locked tests)")
+                errors.append(f"{short} ({role}): '{path}' must not change its test-only dependencies (they shape the locked tests)")
             if allowed and posixpath.basename(path) == "Cargo.toml":
                 for name in test_crates_in_shipped_dependencies(commit, path):
                     errors.append(f"{short} ({role}): '{path}' lists test-only crate '{name}' outside [dev-dependencies]")

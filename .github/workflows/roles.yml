@@ -1,0 +1,53 @@
+# Reusable: the role-boundary check for a project's CI. Call it as a job and list it in `ci-ok`'s needs:
+#
+#   roles:
+#     if: github.event_name == 'pull_request'
+#     uses: viljami/conductor/.github/workflows/roles.yml@v0.1.0
+#     with: { conductor-ref: v0.1.0 }
+#     secrets: inherit
+#
+# It checks the PR against the role policy of the BASE branch, so a PR cannot loosen its own rules.
+name: conductor roles
+
+on:
+  workflow_call:
+    inputs:
+      conductor-ref:
+        description: Tag or commit of conductor to install; keep it equal to the ref in `uses:`
+        type: string
+        required: true
+    secrets:
+      CONDUCTOR_READ_TOKEN:
+        description: Read token for viljami/conductor, needed only while that repository is private
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  roles:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout policy (base branch)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+          path: policy
+      - name: Checkout pull request
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          fetch-depth: 0
+      - name: Install conductor
+        env:
+          TOKEN: ${{ secrets.CONDUCTOR_READ_TOKEN }}
+          REF: ${{ inputs.conductor-ref }}
+        run: |
+          auth=""; [ -n "$TOKEN" ] && auth="x-access-token:${TOKEN}@"
+          pipx install "git+https://${auth}github.com/viljami/conductor@${REF}"
+      - name: Role boundaries
+        env:
+          ROLES_POLICY_ROOT: policy
+          ROLES_TARGET_REPO: pr
+        run: conductor roles-ci "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
