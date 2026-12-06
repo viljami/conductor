@@ -7,7 +7,7 @@ criteria the task marks `already_holds = true`: those pin behavior that exists a
 A test belongs to criterion AC17 when its name contains `ac17_` at the start or after `_` (`t001_ac17_...`).
 Added functions that never show up in the results are helpers or fixtures and are ignored.
 How the suite runs comes from `[red_check]` in conductor.toml; how new tests and results are read
-comes from the runner (`cargo` today; more arrive with the language packs).
+comes from the runner (`cargo` or `vitest`).
 """
 
 from __future__ import annotations
@@ -25,18 +25,39 @@ from .roles import matches
 @dataclass(frozen=True)
 class Runner:
     """How to read one language's test runner: new test functions in a diff, and per-test results."""
-    test_suffix: str
-    function: re.Pattern  # matches an added line ("+...") that defines a test function; group 1 = its name
-    result: re.Pattern  # findall gives (test name, outcome); outcome is "ok", "FAILED" or "ignored"
+    test_suffix: tuple[str, ...]
+    function: re.Pattern  # matches an added line ("+...") that defines a test; group "name" = its name
+    result: re.Pattern  # one result line; groups "name", "outcome" and optionally "skipped" (set: did not run)
+    outcomes: dict[str, str]  # the runner's outcome words -> "ok", "FAILED" or "ignored"
+    separator: str  # between the parts of a result's full name (module path, suite, test)
+
+    def results(self, log: str) -> list[tuple[str, str]]:
+        return [(m["name"].strip(), "ignored" if m.groupdict().get("skipped") else self.outcomes[m["outcome"]])
+                for m in self.result.finditer(log)]
 
 
 RUNNERS = {
     "cargo": Runner(
-        test_suffix=".rs",
-        function=re.compile(r"^\+\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)"),
-        result=re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)", re.MULTILINE),
+        test_suffix=(".rs",),
+        function=re.compile(r"^\+\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<name>\w+)"),
+        result=re.compile(r"^test (?P<name>\S+) \.\.\. (?P<outcome>ok|FAILED|ignored)", re.MULTILINE),
+        outcomes={"ok": "ok", "FAILED": "FAILED", "ignored": "ignored"},
+        separator="::",
+    ),
+    # Vitest with `--reporter=tap-flat`: one line per test, "ok 3 - src/a.test.ts > suite > ac1_title # time=1ms",
+    # "not ok 4 - ..." for a failure, and a "# SKIP" or "# TODO" directive for a test that did not run.
+    # A test is `it("title", ...)` or `test("title", ...)`, with modifiers such as `.concurrent`; its name is the title.
+    "vitest": Runner(
+        test_suffix=(".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs"),
+        function=re.compile(r"^\+\s*(?:it|test)(?:\.(?:only|skip|todo|concurrent|sequential|fails))*\s*\(\s*"
+                            r"(?P<q>[\"'`])(?P<name>(?:(?!(?P=q)).)+)(?P=q)"),
+        result=re.compile(r"^(?P<outcome>not ok|ok) \d+ - (?P<name>.+?)"
+                          r"(?: # (?P<skipped>SKIP|TODO)\b.*| # time=\S+)?$", re.MULTILINE),
+        outcomes={"ok": "ok", "not ok": "FAILED"},
+        separator=" > ",
     ),
 }
+
 # Kept for callers of the in-repo version.
 FN, RESULT = RUNNERS["cargo"].function, RUNNERS["cargo"].result
 
@@ -50,7 +71,7 @@ def new_test_functions(cwd: Path, base: str, red: str, test_paths: list[str], ru
     for path in git(cwd, "diff", "--name-only", base, red).split():
         if matches(path, test_paths) and path.endswith(runner.test_suffix):
             diff = git(cwd, "diff", "-U0", base, red, "--", path)
-            names.update(m.group(1) for line in diff.splitlines() if (m := runner.function.match(line)))
+            names.update(m.group("name") for line in diff.splitlines() if (m := runner.function.match(line)))
     return names
 
 
@@ -62,16 +83,18 @@ def already_holds(task: dict) -> list[str]:
 def judge(new: set[str], log: str, exit_code: int, held: list[str],
           runner: Runner = RUNNERS["cargo"]) -> tuple[list[str], str]:
     """Problems (empty when every new test behaves as required) and a Markdown table of the new tests."""
-    results = runner.result.findall(log)
+    results = runner.results(log)
+    sep = re.escape(runner.separator)
     rows, problems = [], []
     for name in sorted(new):
-        outcomes = {outcome for test, outcome in results if re.search(rf"(^|::){re.escape(name)}($|::)", test)}
+        outcomes = {outcome for test, outcome in results if re.search(rf"(^|{sep}){re.escape(name)}($|{sep})", test)}
         if not outcomes:
             continue
         pins = any(re.search(rf"(^|_){re.escape(ac)}_", name) for ac in held)
         good = outcomes == {"ok" if pins else "FAILED"}
         if not good:
-            problems.append(f"`{name}` must pass: its criterion is marked `already_holds`" if pins
+            problems.append(f"`{name}` is skipped: every new test must run" if "ignored" in outcomes
+                            else f"`{name}` must pass: its criterion is marked `already_holds`" if pins
                             else f"`{name}` passes before the implementation, so it catches nothing")
         rows.append(f"| `{name}` | {'already holds' if pins else 'new'} | {', '.join(sorted(outcomes))} | {'✅' if good else '❌'} |")
     lines = ["| new test | behavior | result | as required |", "|---|---|---|---|", *rows]

@@ -68,3 +68,11 @@ def cargo_shipped_dependencies(manifest: dict) -> dict:
     """Every dependency built into the crate itself (not its tests), target tables included."""
     tables = [manifest] + list(manifest.get("target", {}).values())
     return {name: spec for table in tables for key in SHIPPED_CARGO_TABLES for name, spec in table.get(key, {}).items()}
+
+
+SHIPPED_NPM_TABLES = ("dependencies", "peerDependencies", "optionalDependencies")
+
+
+def npm_shipped_dependencies(manifest: dict) -> dict:
+    """Every package a package.json ships with (not its devDependencies)."""
+    return {name: spec for key in SHIPPED_NPM_TABLES for name, spec in (manifest.get(key) or {}).items()}
